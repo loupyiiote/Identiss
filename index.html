@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="noel" data-access="standard">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Identiss</title>
+<meta name="description" content="Identiss — l'espace de ton système pluriel : alters, front, inner, journal et bloc-notes partagé.">
+<meta name="theme-color" content="#14532d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Identiss">
+<meta name="application-name" content="Identiss">
+<style>[hidden]{display:none!important}</style>
+<link rel="stylesheet" href="styles.css?v=1">
+</head>
+<body>
+<a class="skip-link" href="#contenu">Aller au contenu</a>
+<div id="decor" aria-hidden="true"></div>
+<div id="install-bar" class="install-bar" hidden></div>
+<header id="topbar" class="topbar" hidden>
+  <img src="icon-192.png" alt="" class="topbar-logo" width="38" height="38">
+  <span class="topbar-name">Identiss</span>
+  <span id="sync-badge" class="sync-badge" role="status"></span>
+</header>
+<main id="contenu" class="contenu" tabindex="-1">
+  <section id="screen" class="screen" aria-live="polite"></section>
+</main>
+<nav id="tabbar" class="tabbar" hidden aria-label="Navigation principale"></nav>
+<div id="modal-root"></div>
+<p id="sr-status" class="sr-only" role="status" aria-live="polite"></p>
+<noscript><p style="padding:1rem">Identiss a besoin de JavaScript pour fonctionner.</p></noscript>
+<script src="config.js?v=1"></script>
+<script src="import.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
