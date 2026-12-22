@@ -1,9 +1,9 @@
-/* Identiss PWA v2 — compte synchronisé Supabase (nouveau projet séparé),
+/* Identiss PWA v3 — compte synchronisé Supabase (nouveau projet séparé),
    mode démo local clairement étiqueté tant que config.js est vide.
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v2';
+const APP_VERSION = 'v3';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -662,6 +662,35 @@ function bindSearch(renderFn) {
 function matchesSearch(text) {
   return !searchText || norm(text).includes(norm(searchText));
 }
+function memberSearchHtml(id) {
+  return '<div class="searchbar"><label class="sr-only" for="' + id + '">Rechercher un alter</label>' +
+    '<input id="' + id + '" type="search" placeholder="🔎 Rechercher un alter…" ' +
+    'autocomplete="off" autocapitalize="none"></div>';
+}
+function bindMemberSelectSearch(root, searchSel, selectSel) {
+  const search = $(searchSel, root), select = $(selectSel, root);
+  if (!search || !select) return;
+  const all = Array.from(select.options).map((o) => ({ value: o.value, label: o.textContent }));
+  search.oninput = () => {
+    const q = norm(search.value.trim());
+    const keep = select.value;
+    const shown = all.filter((o) => !q || o.value === keep || o.value === '' ||
+      norm(o.label).includes(q));
+    select.innerHTML = shown.map((o) =>
+      '<option value="' + esc(o.value) + '"' + (o.value === keep ? ' selected' : '') + '>' +
+      esc(o.label) + '</option>').join('');
+    select.value = keep;
+  };
+}
+function bindRowSearch(root, searchSel, rowAttr) {
+  const search = $(searchSel, root);
+  if (!search) return;
+  const rows = $$('[' + rowAttr + ']', root);
+  search.oninput = () => {
+    const q = norm(search.value.trim());
+    rows.forEach((r) => { r.hidden = !!q && !r.getAttribute(rowAttr).includes(q); });
+  };
+}
 
 /* Formulaire générique. Champs : {key,label,type,value,options,required,hint,accept}
    types : text, textarea, select, checkbox, date, datetime, color, image, members, lines, infos */
@@ -672,7 +701,8 @@ function fieldHtml(f) {
   if (f.type === 'textarea') {
     control = '<textarea id="' + id + '" data-key="' + f.key + '"' + req + ' placeholder="' + esc(f.hint || '') + '">' + esc(f.value || '') + '</textarea>';
   } else if (f.type === 'select') {
-    control = '<select id="' + id + '" data-key="' + f.key + '">' + (f.options || []).map((o) =>
+    control = (f.member ? memberSearchHtml('search-' + f.key) : '') +
+      '<select id="' + id + '" data-key="' + f.key + '">' + (f.options || []).map((o) =>
       '<option value="' + esc(o.value) + '"' + (String(o.value) === String(f.value == null ? '' : f.value) ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
   } else if (f.type === 'checkbox') {
     return '<label class="check"><input type="checkbox" id="' + id + '" data-key="' + f.key + '"' +
@@ -684,8 +714,12 @@ function fieldHtml(f) {
       '<span class="small muted">Image compressée automatiquement avant enregistrement.</span>';
   } else if (f.type === 'members') {
     const selected = f.value || [];
-    control = S.members.filter((m) => !m.archived || selected.includes(m.id)).map((m) =>
-      '<label class="check"><input type="checkbox" data-members="' + f.key + '" value="' + esc(m.id) + '"' +
+    control = memberSearchHtml('search-' + f.key) +
+      S.members.filter((m) => !m.archived || selected.includes(m.id))
+      .sort((a, b) => (selected.includes(b.id) - selected.includes(a.id)) ||
+        a.name.localeCompare(b.name, 'fr')).map((m) =>
+      '<label class="check" data-member-row-' + f.key + '="' +
+      esc(norm(m.name + ' ' + (m.pronouns || ''))) + '"><input type="checkbox" data-members="' + f.key + '" value="' + esc(m.id) + '"' +
       (selected.includes(m.id) ? ' checked' : '') + '> <span>' + esc(m.name) +
       (m.pronouns ? ' (' + esc(m.pronouns) + ')' : '') + '</span></label>').join('') ||
       '<p class="muted">Aucun alter pour l’instant.</p>';
@@ -730,6 +764,14 @@ function openForm(title, fields, onSave, saveLabel) {
     '<p class="error" id="form-error" hidden></p>' +
     '<button class="btn btn-primary btn-big" type="submit">' + esc(saveLabel || 'Enregistrer') + '</button></form>',
     (root) => {
+      fields.forEach((f) => {
+        if (f.type === 'select' && f.member) {
+          bindMemberSelectSearch(root, '#search-' + f.key, '#f-' + f.key);
+        }
+        if (f.type === 'members') {
+          bindRowSearch(root, '#search-' + f.key, 'data-member-row-' + f.key);
+        }
+      });
       $('#generic-form', root).addEventListener('submit', async (e) => {
         e.preventDefault();
         const values = {};
@@ -787,7 +829,9 @@ function upsert(collection, item) {
   touch();
 }
 function memberOptions(includeEmpty) {
-  const opts = S.members.filter((m) => !m.archived).map((m) => ({ value: m.id, label: m.name }));
+  const opts = S.members.filter((m) => !m.archived)
+    .sort((a, b) => a.name.localeCompare(b.name, 'fr'))
+    .map((m) => ({ value: m.id, label: m.name }));
   return includeEmpty ? [{ value: '', label: '— Personne / inconnu —' }].concat(opts) : opts;
 }
 function activityItems(limit) {
@@ -1253,7 +1297,7 @@ function viewHome() {
   $('#thought-new').onclick = () => {
     openForm('Pensée du jour', [
       { key: 'text', label: 'Ta pensée', type: 'textarea', required: true, hint: 'Un mot pour le système…' },
-      { key: 'memberId', label: 'Qui écrit ?', type: 'select', options: memberOptions(true),
+      { key: 'memberId', label: 'Qui écrit ?', type: 'select', member: true, options: memberOptions(true),
         value: front && front.entries[0] ? front.entries[0].memberId : '' }
     ], (v) => {
       S.thoughts.unshift({ id: uid(), text: v.text, memberId: v.memberId || null, createdAt: nowISO() });
@@ -1529,9 +1573,9 @@ function viewLinks() {
     l = l || {};
     if (members.length < 2) { toast('Crée au moins deux alters pour ajouter un lien.'); return; }
     openForm(l.id ? 'Modifier le lien' : 'Ajouter un lien', [
-      { key: 'fromId', label: 'Premier alter', type: 'select', options: memberOptions(false), value: l.fromId || members[0].id },
+      { key: 'fromId', label: 'Premier alter', type: 'select', member: true, options: memberOptions(false), value: l.fromId || members[0].id },
       { key: 'type', label: 'Lien (texte libre)', required: true, value: l.type || '', hint: 'protège, est proche de, apaise, surveille…' },
-      { key: 'toId', label: 'Deuxième alter', type: 'select', options: memberOptions(false), value: l.toId || members[1].id },
+      { key: 'toId', label: 'Deuxième alter', type: 'select', member: true, options: memberOptions(false), value: l.toId || members[1].id },
       { key: 'note', label: 'Note (facultative)', type: 'textarea', value: l.note || '' }
     ], (v) => {
       if (v.fromId === v.toId) { toast('Choisis deux alters différents.'); return; }
@@ -1714,7 +1758,7 @@ function viewJournal() {
     openForm(item.id ? 'Modifier' : (isJournal ? 'Nouvelle entrée' : 'Nouvelle note'), [
       { key: 'title', label: 'Titre', value: item.title || '' },
       { key: 'text', label: 'Texte', type: 'textarea', required: true, value: item.text || '' },
-      { key: 'memberId', label: 'Qui écrit ?', type: 'select', options: memberOptions(true),
+      { key: 'memberId', label: 'Qui écrit ?', type: 'select', member: true, options: memberOptions(true),
         value: item.memberId || (front && front.entries[0] ? front.entries[0].memberId : '') },
       { key: 'pinned', label: 'Épingler en haut', type: 'checkbox', value: !!item.pinned }
     ], (v) => {
@@ -1752,6 +1796,7 @@ function viewChat() {
       }).join('')
     : emptyHtml('💬', 'Aucun message pour l’instant', 'Écris le premier message du système ci-dessous.');
   html += '</div><form id="chat-form" class="card"><label class="field"><span>Qui parle ?</span>' +
+    memberSearchHtml('chat-author-search') +
     '<select id="chat-author">' + memberOptions(true).map((o) =>
       '<option value="' + esc(o.value) + '"' +
       (front && front.entries[0] && front.entries[0].memberId === o.value ? ' selected' : '') + '>' +
@@ -1759,6 +1804,7 @@ function viewChat() {
     '<label class="field"><span>Message</span><textarea id="chat-text" required placeholder="Écris ton message…"></textarea></label>' +
     '<button class="btn btn-primary btn-big" type="submit">Envoyer</button></form>';
   $('#screen').innerHTML = html;
+  bindMemberSelectSearch(document, '#chat-author-search', '#chat-author');
   $$('[data-del-chat]').forEach((b) => { b.onclick = () => crudDelete('chat', b.dataset.delChat, 'ce message'); });
   $('#chat-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1838,7 +1884,7 @@ function frontRowHtml(f) {
 function editFront(front) {
   const f = front || {};
   openForm(f.id ? 'Corriger ce front' : 'Ajouter un front passé', [
-    { key: 'memberId', label: 'Alter', type: 'select', options: memberOptions(false),
+    { key: 'memberId', label: 'Alter', type: 'select', member: true, options: memberOptions(false),
       value: f.entries && f.entries[0] ? f.entries[0].memberId : '' },
     { key: 'presence', label: 'Présence', type: 'select',
       options: [['front','Front'],['cofront','Co-front'],['coconscient','Co-conscient']].map(([v,l]) => ({ value: v, label: l })),
@@ -2032,7 +2078,8 @@ function viewPolls() {
       const p = S.polls.find((x) => x.id === b.dataset.vote);
       const front = currentFront();
       openModal('Voter : ' + p.question,
-        '<label class="field"><span>Qui vote ?</span><select id="vote-member">' +
+        '<label class="field"><span>Qui vote ?</span>' + memberSearchHtml('vote-search') +
+        '<select id="vote-member">' +
         memberOptions(false).map((o) => '<option value="' + esc(o.value) + '"' +
           (front && front.entries[0] && front.entries[0].memberId === o.value ? ' selected' : '') + '>' +
           esc(o.label) + '</option>').join('') + '</select></label>' +
@@ -2041,6 +2088,7 @@ function viewPolls() {
           '" name="vote-opt" value="' + esc(o.id) + '"> <span>' + esc(o.text) + '</span></label>').join('') +
         '<button class="btn btn-primary btn-big" id="vote-save">Enregistrer mon vote</button>',
         (root) => {
+          bindMemberSelectSearch(root, '#vote-search', '#vote-member');
           $('#vote-save', root).onclick = () => {
             const memberId = $('#vote-member', root).value;
             const optionIds = $$('[name="vote-opt"]:checked', root).map((c) => c.value);
@@ -2162,8 +2210,11 @@ function viewBlocNotes() {
       n.knowledge = n.knowledge || {};
       openModal('Qui sait quoi ? — ' + n.title,
         '<p class="muted">' + esc(knowledgeSummary(n)) + '</p>' +
-        S.members.filter((m) => !m.archived).map((m) =>
-          '<div class="presence-row"><div class="row">' + avatarHtml(m, 48) +
+        memberSearchHtml('know-search') +
+        S.members.filter((m) => !m.archived)
+          .sort((a, b) => a.name.localeCompare(b.name, 'fr')).map((m) =>
+          '<div class="presence-row" data-know-row="' +
+          esc(norm(m.name + ' ' + (m.pronouns || ''))) + '"><div class="row">' + avatarHtml(m, 48) +
           '<strong class="grow">' + esc(m.name) + '</strong></div>' +
           '<label class="sr-only" for="know-' + esc(m.id) + '">État pour ' + esc(m.name) + '</label>' +
           '<select id="know-' + esc(m.id) + '" data-know-member="' + esc(m.id) +
@@ -2175,6 +2226,7 @@ function viewBlocNotes() {
         '<button class="btn btn-ghost" id="know-transmit">À transmettre à tous</button></div>' +
         '<button class="btn btn-primary btn-big" id="know-save">Enregistrer</button>',
         (root) => {
+          bindRowSearch(root, '#know-search', 'data-know-row');
           $('#know-all', root).onclick = () => $$('[data-know-member]', root).forEach((s) => { s.value = 'sait'; });
           $('#know-transmit', root).onclick = () => $$('[data-know-member]', root).forEach((s) => { s.value = 'a-transmettre'; });
           $('#know-save', root).onclick = () => {
