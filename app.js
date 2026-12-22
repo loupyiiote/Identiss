@@ -1,9 +1,9 @@
-/* Identiss PWA v1 — compte synchronisé Supabase (nouveau projet séparé),
+/* Identiss PWA v2 — compte synchronisé Supabase (nouveau projet séparé),
    mode démo local clairement étiqueté tant que config.js est vide.
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v1';
+const APP_VERSION = 'v2';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -1274,12 +1274,20 @@ function openFrontPicker() {
   const front = currentFront();
   const current = {};
   if (front) (front.entries || []).forEach((e) => { current[e.memberId] = e.presence; });
-  const members = S.members.filter((m) => !m.archived);
+  const members = S.members.filter((m) => !m.archived)
+    .sort((a, b) => (!!current[b.id] - !!current[a.id]) ||
+      a.name.localeCompare(b.name, 'fr'));
   openModal('Qui front ?',
-    '<p class="muted">Pour chaque alter présent, choisis Front, Co-front ou Co-conscient. ' +
-    'Laisse « Absent » pour les autres.</p><div class="presence-grid">' +
+    '<p class="muted">Cherche un alter par son nom, puis choisis Front, Co-front ou Co-conscient. ' +
+    'Laisse « Absent » pour les autres.</p>' +
+    '<div class="searchbar"><label class="sr-only" for="front-search">Rechercher un alter</label>' +
+    '<input id="front-search" type="search" placeholder="🔎 Rechercher un alter…" ' +
+    'autocomplete="off" autocapitalize="none"></div>' +
+    '<p class="small muted" id="front-count" aria-live="polite"></p>' +
+    '<div class="presence-grid" id="front-list">' +
     members.map((m) =>
-      '<div class="presence-row"><div class="row">' + avatarHtml(m, 52) +
+      '<div class="presence-row" data-front-row="' +
+      esc(norm(m.name + ' ' + (m.pronouns || ''))) + '"><div class="row">' + avatarHtml(m, 52) +
       '<div class="grow"><strong>' + esc(m.name) + '</strong>' +
       (m.pronouns ? '<br><span class="small muted">' + esc(m.pronouns) + '</span>' : '') + '</div></div>' +
       '<label class="sr-only" for="presence-' + esc(m.id) + '">Présence de ' + esc(m.name) + '</label>' +
@@ -1287,10 +1295,28 @@ function openFrontPicker() {
       [['', 'Absent'], ['front', 'Front'], ['cofront', 'Co-front'], ['coconscient', 'Co-conscient']]
         .map(([v, l]) => '<option value="' + v + '"' + (current[m.id] === v ? ' selected' : '') + '>' + l + '</option>').join('') +
       '</select></div>').join('') + '</div>' +
+    '<p class="muted" id="front-none" hidden>Aucun alter ne correspond à cette recherche.</p>' +
     '<label class="field"><span>Commentaire (facultatif)</span><input type="text" id="front-comment" value="' +
     esc(front ? front.comment || '' : '') + '" placeholder="Comment ça se passe ?"></label>' +
     '<button class="btn btn-primary btn-big" id="front-save">Enregistrer le front</button>',
     (root) => {
+      const search = $('#front-search', root);
+      const rows = $$('[data-front-row]', root);
+      const updateCount = () => {
+        const present = $$('[data-presence]', root).filter((s) => s.value).length;
+        const visible = rows.filter((r) => !r.hidden).length;
+        $('#front-count', root).textContent =
+          visible + ' alter' + (visible > 1 ? 's' : '') + ' affiché' + (visible > 1 ? 's' : '') +
+          ' · ' + present + ' présent' + (present > 1 ? 's' : '') + ' choisi' + (present > 1 ? 's' : '');
+        $('#front-none', root).hidden = visible > 0;
+      };
+      search.oninput = () => {
+        const q = norm(search.value.trim());
+        rows.forEach((r) => { r.hidden = !!q && !r.dataset.frontRow.includes(q); });
+        updateCount();
+      };
+      $$('[data-presence]', root).forEach((s) => { s.onchange = updateCount; });
+      updateCount();
       $('#front-save', root).onclick = () => {
         const entries = $$('[data-presence]', root)
           .filter((s) => s.value)
