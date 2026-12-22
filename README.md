@@ -25,7 +25,7 @@ Penser à exporter en JSON pour garder une sauvegarde.
 
 ## Version
 
-- PWA Identiss v3 (synchronisée, Supabase + GitHub Pages).
+- PWA Identiss v4 (synchronisée, Supabase + GitHub Pages).
 - Imports : export JSON Identiss, Simply Plural, PluralSpace
   (aperçu avant fusion).
 - Sauvegarde : export JSON régulier recommandé.
