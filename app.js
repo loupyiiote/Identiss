@@ -1,9 +1,9 @@
-/* Identiss PWA v3 — compte synchronisé Supabase (nouveau projet séparé),
+/* Identiss PWA v4 — compte synchronisé Supabase (nouveau projet séparé),
    mode démo local clairement étiqueté tant que config.js est vide.
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v3';
+const APP_VERSION = 'v4';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -476,7 +476,8 @@ function bioError(e) {
   if (name === 'InvalidStateError') return 'Cette empreinte ou ce visage est déjà enregistré pour Identiss sur cet appareil.';
   if (name === 'SecurityError') return 'Le navigateur refuse la biométrie sur cette page. Vérifie que l’adresse commence par https, ou utilise ton code PIN.';
   if (name === 'NotSupportedError') return 'Ce navigateur ne permet pas la biométrie pour Identiss ici. Le code PIN reste disponible.';
-  return 'La biométrie n’a pas pu aboutir dans ce contexte. Tu peux réessayer ou utiliser ton code PIN.';
+  return 'La biométrie n’a pas pu aboutir (' + (name || 'erreur') +
+    (e && e.message ? ' : ' + e.message : '') + '). Tu peux réessayer ou utiliser ton code PIN.';
 }
 /* CBOR minimal pour relire la clé publique WebAuthn (motif Kintsugi). */
 function cborDecode(buf, offset) {
@@ -506,7 +507,7 @@ function parseAuthData(buf) {
   const out = { flags, attested: null };
   if (flags & 0x40) {
     const credLen = (bytes[53] << 8) | bytes[54];
-    out.attested = { credId: bytes.slice(37, 37 + credLen), coseStart: 37 + credLen };
+    out.attested = { credId: bytes.slice(55, 55 + credLen), coseStart: 55 + credLen };
   }
   return out;
 }
@@ -520,7 +521,7 @@ async function registerBiometric() {
       rp: { name: 'Identiss', id: location.hostname },
       user: { id: userHandle, name: userEmail() || 'identiss', displayName: 'Identiss' },
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
       timeout: 60000, attestation: 'none'
     }
   });
