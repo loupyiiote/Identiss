@@ -3,7 +3,7 @@
    La version doit suivre APP_VERSION dans app.js. */
 'use strict';
 
-const CACHE_VERSION = 'identiss-v21';
+const CACHE_VERSION = 'identiss-v22';
 const APP_SHELL = [
   './',
   './index.html',
