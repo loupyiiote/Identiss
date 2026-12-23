@@ -133,6 +133,29 @@
   }
   function dateOr(v, fallback) { return parseDate(v) || fallback || EPOCH; }
 
+  // Date importante d'alter : YYYY-MM-DD validé, ou ''.
+  // Accepte aussi un birthday ISO, un timestamp, ou JJ/MM/AAAA.
+  function validDay(y, mo, d) {
+    var dt = new Date(y, mo - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return y + '-' + p(mo) + '-' + p(d);
+  }
+  function importantDateOf(v) {
+    if (v == null || v === '') return '';
+    if (typeof v === 'number') {
+      var iso = parseDate(v);
+      return iso ? importantDateOf(iso.slice(0, 10)) : '';
+    }
+    if (isObj(v)) return importantDateOf(pick(v, ['value', 'date', '$date', 'iso']));
+    var s = String(v).trim();
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (m) return validDay(Number(m[1]), Number(m[2]), Number(m[3]));
+    m = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/.exec(s);
+    if (m) return validDay(Number(m[3]), Number(m[2]), Number(m[1]));
+    return '';
+  }
+
   function color(v) {
     var s = str(v);
     if (/^[0-9a-fA-F]{6}$/.test(s) || /^[0-9a-fA-F]{3}$/.test(s)) return '#' + s;
@@ -195,7 +218,7 @@
       version: 1, systemName: '', settings: defaultSettings(),
       members: [], groups: [], links: [], fronts: [], thoughts: [],
       journal: [], notes: [], chat: [], polls: [], places: [],
-      importantNotes: [], people: []
+      importantNotes: [], people: [], gallery: []
     };
   }
 
@@ -273,6 +296,7 @@
       symbol: str(raw.symbol),
       age: str(raw.age),
       music: str(raw.music),
+      importantDate: importantDateOf(pick(raw, ['importantDate', 'birthday', 'birthdate'])),
       about: text(raw.about),
       soothes: text(raw.soothes),
       avoid: text(raw.avoid),
@@ -461,6 +485,19 @@
     };
   }
 
+  function normalizeGalleryItem(raw, fallbackDate) {
+    raw = isObj(raw) ? raw : {};
+    var image = str(pick(raw, ['image', 'src', 'url', 'data']));
+    if (!/^data:image\//i.test(image) && !/^https?:\/\//i.test(image)) return null;
+    var b = baseItem(raw, 'ga', fallbackDate);
+    return {
+      id: b.id, image: image, title: str(raw.title),
+      authorId: str(pick(raw, ['authorId', 'memberId'])) || null,
+      authorName: str(raw.authorName),
+      createdAt: b.createdAt, updatedAt: b.updatedAt, _src: b._src
+    };
+  }
+
   function ensureUniqueIds(list) {
     var seen = {};
     list.forEach(function (item) {
@@ -515,6 +552,9 @@
       .filter(isObj).map(function (n) { return normalizeImportantNote(n, fallbackDate); }));
     out.people = ensureUniqueIds(arrValues(raw.people)
       .filter(isObj).map(function (p) { return normalizePerson(p, fallbackDate); }));
+    out.gallery = ensureUniqueIds(arrValues(raw.gallery)
+      .filter(isObj).map(function (g) { return normalizeGalleryItem(g, fallbackDate); })
+      .filter(Boolean));
     return out;
   }
 
@@ -535,7 +575,8 @@
       pensees: arrValues(s.thoughts).length,
       lieux: arrValues(s.places).length,
       infosImportantes: arrValues(s.importantNotes).length,
-      proches: arrValues(s.people).length
+      proches: arrValues(s.people).length,
+      galerie: arrValues(s.gallery).length
     };
   }
 
@@ -864,6 +905,7 @@
    'pronoun', 'role', 'color', 'colour', 'symbol', 'emoji', 'icon', 'age',
    'about', 'desc', 'description', 'bio', 'info', 'soothes', 'avoid',
    'customInfos', 'customFields', 'customFieldValues', 'fields', 'privateNotes', 'music',
+   'importantDate',
    'notes', 'photo', 'avatar', 'avatarUrl', 'avatar_url', 'image',
    'profilePicture', 'picture', 'banner', 'bannerUrl', 'banner_url', 'cover',
    'header', 'archived', 'isArchived', 'createdAt', 'created', 'updatedAt',
@@ -987,9 +1029,15 @@
           });
         }
       });
+      // Anniversaire : repris dans le champ date s'il est valide,
+      // sinon gardé en info libre pour ne rien perdre.
+      var birthdayRaw = pick(raw, ['birthday', 'birthdate']);
+      if (birthdayRaw != null && typeof birthdayRaw !== 'object' &&
+          !importantDateOf(birthdayRaw)) {
+        add('Anniversaire', birthdayRaw);
+      }
       // Champs scalaires utiles connus mais hors schéma -> infos libres.
-      [['birthday', 'Anniversaire'], ['birthdate', 'Anniversaire'],
-       ['gender', 'Genre'], ['species', 'Espèce'], ['source', 'Source'],
+      [['gender', 'Genre'], ['species', 'Espèce'], ['source', 'Source'],
        ['origin', 'Origine']].forEach(function (pair) {
         if (raw[pair[0]] != null && typeof raw[pair[0]] !== 'object') {
           add(pair[1], raw[pair[0]]);
@@ -1048,6 +1096,7 @@
         symbol: symbol,
         age: str(pick(raw, ['age'])),
         music: pickStr(raw, ['music']),
+        importantDate: importantDateOf(pick(raw, ['importantDate', 'birthday', 'birthdate'])),
         about: pickText(raw, ['about', 'desc', 'description', 'bio', 'info']),
         soothes: pickText(raw, ['soothes', 'calms', 'comforts']),
         avoid: pickText(raw, ['avoid', 'avoids', 'triggersToAvoid']),
@@ -1710,7 +1759,7 @@
     var out = [];
     var known = { version: 1, systemName: 1, settings: 1, members: 1, groups: 1,
       links: 1, fronts: 1, thoughts: 1, journal: 1, notes: 1, chat: 1,
-      polls: 1, places: 1, importantNotes: 1, people: 1, app: 1, state: 1,
+      polls: 1, places: 1, importantNotes: 1, people: 1, gallery: 1, app: 1, state: 1,
       data: 1, exportedAt: 1, format: 1 };
     Object.keys(isObj(root) ? root : {}).forEach(function (k) {
       if (!known[k]) out.push('Champ non repris : « ' + k + ' ».');
@@ -1728,7 +1777,7 @@
       var state = normalizeState(root, { fallbackDate: fallbackDate });
       // _src déterministe pour que réimporter le même export ne double rien.
       ['members', 'groups', 'links', 'fronts', 'thoughts', 'journal', 'notes',
-       'chat', 'polls', 'places', 'importantNotes', 'people'].forEach(function (k) {
+       'chat', 'polls', 'places', 'importantNotes', 'people', 'gallery'].forEach(function (k) {
         state[k].forEach(function (item) {
           if (!item._src) item._src = 'identiss:' + item.id;
         });
@@ -2000,6 +2049,8 @@
           normKey(item.category)].join('|');
       case 'people':
         return ['pe', normKey(item.name), normKey(item.relation)].join('|');
+      case 'gallery':
+        return ['ga', item.id].join('|');
       default:
         return hash(JSON.stringify(item));
     }
@@ -2189,6 +2240,9 @@
         case 'people':
           it.knownMemberIds = remapMemberIds(it.knownMemberIds);
           break;
+        case 'gallery':
+          it.authorId = remapMemberId(it.authorId);
+          break;
         case 'importantNotes': {
           it.memberId = remapMemberId(it.memberId);
           it.personId = remapPersonId(it.personId);
@@ -2205,10 +2259,10 @@
     }
 
     var order = ['members', 'groups', 'links', 'fronts', 'thoughts', 'journal',
-      'notes', 'chat', 'polls', 'places', 'people', 'importantNotes'];
+      'notes', 'chat', 'polls', 'places', 'people', 'importantNotes', 'gallery'];
     var prefixes = { members: 'm', groups: 'g', links: 'l', fronts: 'f',
       thoughts: 't', journal: 'j', notes: 'n', chat: 'c', polls: 'p',
-      places: 'pl', people: 'pe', importantNotes: 'in' };
+      places: 'pl', people: 'pe', importantNotes: 'in', gallery: 'ga' };
 
     order.forEach(function (collection) {
       var target = result[collection];
