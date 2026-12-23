@@ -107,14 +107,14 @@ html[data-theme="nuit"] .info{background:#052e2b;color:#99f6e4}
 .pin-dots{font-size:2rem;letter-spacing:.55rem;text-align:center;min-height:3rem}
 .pin-pad{display:grid;grid-template-columns:repeat(3,1fr);gap:.65rem;max-width:380px;margin:1rem auto}
 .pin-pad button{min-height:72px;border-radius:22px;border:2px solid var(--line);background:var(--card);font-size:1.65rem;font-weight:900;box-shadow:var(--shadow)}
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:50;display:grid;grid-template-columns:repeat(6,1fr);gap:2px;padding:.35rem .25rem calc(.35rem + env(safe-area-inset-bottom));background:var(--card);border-top:2px solid var(--line)}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:50;display:grid;grid-template-columns:repeat(7,1fr);gap:2px;padding:.35rem .25rem calc(.35rem + env(safe-area-inset-bottom));background:var(--card);border-top:2px solid var(--line)}
 html[data-theme="noel"] .tabbar{background:linear-gradient(180deg,#166534,#14532d);border-top-color:#facc15}
-.tab{min-height:62px;border:0;border-radius:16px;background:transparent;color:var(--muted);font-weight:800;font-size:.78rem;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.12rem;padding:.25rem .1rem}
+.tab{min-height:62px;border:0;border-radius:16px;background:transparent;color:var(--muted);font-weight:800;font-size:.68rem;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.12rem;padding:.25rem .05rem}
 html[data-theme="noel"] .tab{color:#dcfce7}
-.tab .tab-icon{font-size:1.35rem;line-height:1}
+.tab .tab-icon{font-size:1.18rem;line-height:1}
 .tab[aria-current="page"]{background:var(--card2);color:var(--text);box-shadow:inset 0 0 0 2px var(--line)}
 html[data-theme="noel"] .tab[aria-current="page"]{background:#fef3c7;color:#14532d;box-shadow:inset 0 0 0 2px #facc15}
-html[data-access="malvoyance"] .tabbar{grid-template-columns:repeat(3,1fr)}
+html[data-access="malvoyance"] .tabbar{grid-template-columns:repeat(4,1fr)}
 html[data-access="malvoyance"] .tab{font-size:.95rem;min-height:72px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.8rem}
 .list{display:grid;gap:.7rem}
