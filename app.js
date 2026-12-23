@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v19';
+const APP_VERSION = 'v20';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -164,7 +164,7 @@ document.addEventListener('cancel', (e) => {
    elle date de moins de 30 minutes, pour ne pas rouvrir l'app le
    lendemain sur un vieil onglet. */
 const ROUTE_KEY = 'identiss-route-v1';
-const ROUTE_TABS = ['accueil', 'alters', 'inner', 'journal', 'chat', 'amis', 'galerie', 'plus'];
+const ROUTE_TABS = ['accueil', 'alters', 'inner', 'journal', 'chat', 'amis', 'galerie', 'plus', 'notifications'];
 let routeRestored = false;
 function saveRoute() {
   try {
@@ -209,6 +209,7 @@ let statsRange = { kind: '7', from: '', to: '' };
 let calMonth = new Date(); calMonth.setDate(1);
 let deferredInstall = null;
 let amis = { loaded: false, error: '', invitations: [], access: [], sharedAccess: [], snapshots: {}, profiles: {}, trimmed: false };
+let notifBox = { loaded: false, loading: false, error: '', items: [], unread: 0, lastCountAt: 0 };
 let pendingFriendCode = '';
 try { pendingFriendCode = localStorage.getItem('identiss-ami-code') || ''; } catch (e) {}
 let snapshotTimer = null;
@@ -321,14 +322,33 @@ function headers(useSession) {
 }
 function friendlyError(status, payload) {
   const raw = (payload && (payload.msg || payload.message || payload.error_description || payload.error)) || '';
+  const code = (payload && (payload.error_code || payload.code)) || '';
+  const both = raw + ' ' + code;
   let msg = 'Le serveur n’a pas pu répondre comme prévu. Réessaie dans un moment.';
-  if (/already registered|already exists/i.test(raw)) msg = 'Un compte existe déjà avec cette adresse e-mail. Connecte-toi, ou utilise « Mot de passe oublié ? ».';
-  else if (/invalid login credentials/i.test(raw)) msg = 'Cette adresse e-mail ou ce mot de passe ne correspond pas. Réessaie tranquillement.';
-  else if (/email not confirmed/i.test(raw)) msg = 'Ton adresse e-mail n’est pas encore confirmée. Vérifie ta boîte e-mail, puis connecte-toi.';
-  else if (/password/i.test(raw) && status === 422) msg = 'Ce mot de passe est trop court ou trop simple. Choisis-en un d’au moins 8 caractères.';
+  if (/over_email_send_rate_limit|email rate limit/i.test(both) ||
+      (status === 429 && /email/i.test(both))) {
+    // Limite du service d'e-mails gratuit : 2 e-mails de confirmation
+    // par heure. Ce n'est pas un problème de mot de passe.
+    msg = 'Trop d’e-mails de confirmation ont été envoyés cette heure-ci : ' +
+      'le service gratuit est limité à 2 par heure, donc ton inscription n’a ' +
+      'peut-être pas été créée. Réessaie dans environ une heure. ' +
+      'Si tu as déjà un compte, connecte-toi simplement avec ton mot de passe.';
+  }
+  else if (status === 429 || /rate limit|too many requests/i.test(both)) {
+    msg = 'Trop d’essais d’un coup. Attends quelques minutes, puis réessaie tranquillement.';
+  }
+  else if (/already registered|already exists|user_already_exists/i.test(both)) msg = 'Un compte existe déjà avec cette adresse e-mail. Connecte-toi, ou utilise « Mot de passe oublié ? ».';
+  else if (/invalid login credentials|invalid_credentials/i.test(both)) msg = 'Cette adresse e-mail ou ce mot de passe ne correspond pas. Vérifie les majuscules, ou utilise « Mot de passe oublié ? ».';
+  else if (/email not confirmed|email_not_confirmed/i.test(both)) msg = 'Ton adresse e-mail n’est pas encore confirmée : ouvre l’e-mail de confirmation reçu (regarde aussi les courriers indésirables), clique sur le lien, puis connecte-toi. Si le lien a expiré, utilise « Mot de passe oublié ? » pour en recevoir un nouveau.';
+  else if (/otp_expired|token.*expired|expired.*token/i.test(both)) msg = 'Ce lien a expiré ou a déjà été utilisé. Connecte-toi si ton compte existe, ou utilise « Mot de passe oublié ? » pour recevoir un nouveau lien.';
+  else if (/weak_password|password.*(short|weak|length)/i.test(both) ||
+           (/password/i.test(raw) && status === 422)) msg = 'Ce mot de passe est trop court ou trop simple. Choisis-en un d’au moins 8 caractères.';
+  else if (/email_address_invalid|invalid.*email|validation_failed/i.test(both)) msg = 'Cette adresse e-mail semble incomplète ou invalide. Vérifie-la, puis réessaie.';
+  else if (/signup_disabled|signups? (are )?disabled/i.test(both)) msg = 'Les nouvelles inscriptions sont fermées pour l’instant. Réessaie plus tard.';
   else if (status === 401 || status === 403) msg = 'Ta session a expiré. Reconnecte-toi pour continuer.';
   else if (/invitation/i.test(raw) && raw.length < 220) msg = raw;
   else if (status === 404) msg = 'La table Identiss est introuvable côté serveur : le schéma SQL n’a peut-être pas encore été appliqué.';
+  else if (status >= 500) msg = 'Le serveur d’Identiss a un souci temporaire. Tes données ne sont pas perdues : réessaie dans quelques minutes.';
   const e = new Error(msg); e.status = status; return e;
 }
 /* Adresse de retour après confirmation e-mail / mot de passe oublié.
@@ -1340,8 +1360,11 @@ async function enterApp() {
   restoreRoute();
   $('#topbar').hidden = false;
   $('#tabbar').hidden = false;
+  const bell = $('#topbar-notifications');
+  if (bell) bell.onclick = () => { notifBox.loaded = false; go('notifications'); };
   updateSyncBadge();
   render();
+  refreshNotifCount(true);
   if (conflictRemote) showConflict();
   else if (dirty) scheduleSync();
   scheduleSnapshotPublish();
@@ -1426,6 +1449,173 @@ function registerSW() {
   });
 }
 
+/* ---------- Centre de notifications : le petit carré 🔔 ---------- */
+function notifIcon(type) {
+  return {
+    ami_accepte: '🤝', ami_bienvenue: '🤝', acces_retire: '🤝', ami_parti: '🤝',
+    front_change: '🌸', inscription: '🎉'
+  }[type] || '🔔';
+}
+function relativeTime(iso) {
+  const t = new Date(iso).getTime();
+  if (!isFinite(t)) return '';
+  const diff = Date.now() - t;
+  if (diff < 60000) return 'à l’instant';
+  if (diff < 3600000) return 'il y a ' + Math.max(1, Math.floor(diff / 60000)) + ' min';
+  if (diff < 86400000) return 'il y a ' + Math.floor(diff / 3600000) + ' h';
+  if (diff < 7 * 86400000) return 'il y a ' + Math.floor(diff / 86400000) + ' j';
+  return fmtDate(iso, { day: 'numeric', month: 'long', year: 'numeric' });
+}
+function updateNotifBadgeDom() {
+  $$('[data-notif-badge]').forEach((b) => {
+    b.hidden = !notifBox.unread;
+    b.textContent = notifBox.unread > 99 ? '99+' : String(notifBox.unread || '');
+  });
+  const top = $('#topbar-notifications');
+  if (top) {
+    top.setAttribute('aria-label', notifBox.unread
+      ? 'Ouvrir mes notifications, ' + notifBox.unread + ' non lue(s)'
+      : 'Ouvrir mes notifications');
+  }
+}
+async function refreshNotifCount(force) {
+  if (demoMode || !userId() || !navigator.onLine) { updateNotifBadgeDom(); return; }
+  if (!force && Date.now() - notifBox.lastCountAt < 20000) { updateNotifBadgeDom(); return; }
+  notifBox.lastCountAt = Date.now();
+  try {
+    const rows = await apiFetch('/rest/v1/identiss_notifications?user_id=eq.' +
+      encodeURIComponent(userId()) + '&read_at=is.null&select=id&limit=100');
+    notifBox.unread = Array.isArray(rows) ? rows.length : 0;
+  } catch (e) { /* badge inchangé, la boîte réessaiera à l'ouverture */ }
+  updateNotifBadgeDom();
+}
+async function loadNotifications() {
+  if (demoMode) { notifBox.loaded = true; notifBox.items = []; return; }
+  const rows = await apiFetch('/rest/v1/identiss_notifications?user_id=eq.' +
+    encodeURIComponent(userId()) +
+    '&select=id,type,title,body,data,read_at,created_at&order=created_at.desc&limit=100');
+  notifBox.items = Array.isArray(rows) ? rows : [];
+  notifBox.unread = notifBox.items.filter((n) => !n.read_at).length;
+  notifBox.loaded = true;
+  notifBox.lastCountAt = Date.now();
+  updateNotifBadgeDom();
+}
+async function markNotificationRead(item) {
+  if (!item || item.read_at) return;
+  item.read_at = nowISO();
+  notifBox.unread = Math.max(0, notifBox.unread - 1);
+  updateNotifBadgeDom();
+  try {
+    await apiFetch('/rest/v1/identiss_notifications?id=eq.' + encodeURIComponent(item.id),
+      { method: 'PATCH', prefer: 'return=minimal', body: { read_at: item.read_at } });
+  } catch (e) { /* elle repassera non lue au prochain chargement */ }
+}
+function openNotification(item) {
+  markNotificationRead(item);
+  const data = item.data || {};
+  if (data.route === 'amis' && data.owner_id && item.type !== 'acces_retire') {
+    amis.loaded = false;
+    go('amis', 'shared', data.owner_id);
+  } else if (data.route === 'amis') {
+    amis.loaded = false;
+    go('amis');
+  } else {
+    render();
+  }
+}
+function viewNotifications() {
+  let html = '<button class="btn btn-ghost btn-small" id="notif-back">← Accueil</button>' +
+    pageTitle('🔔 Notifications',
+      'Tes demandes d’amis, les changements de front des systèmes que tu regardes' +
+      ' et les nouvelles importantes, au même endroit.');
+  if (demoMode) {
+    html += '<section class="card"><h2>🧪 Mode démo local</h2>' +
+      '<p>Les notifications entre téléphones ont besoin du compte synchronisé. ' +
+      'Dans la vraie Identiss, tes demandes d’amis et les changements de front de tes amis arriveront ici.</p></section>';
+    $('#screen').innerHTML = html;
+    $('#notif-back').onclick = () => go('accueil');
+    return;
+  }
+  if (!notifBox.loaded) {
+    html += '<section class="card"><p class="muted">Chargement de tes notifications…</p></section>';
+    $('#screen').innerHTML = html;
+    $('#notif-back').onclick = () => go('accueil');
+    if (!notifBox.loading) {
+      notifBox.loading = true;
+      loadNotifications()
+        .catch((e) => { notifBox.error = e.message; notifBox.loaded = true; })
+        .finally(() => {
+          notifBox.loading = false;
+          if (route.tab === 'notifications') render();
+        });
+    }
+    return;
+  }
+  if (notifBox.error) html += '<p class="error" role="alert">' + esc(notifBox.error) + '</p>';
+  if (!notifBox.items.length) {
+    html += emptyHtml('🔔', 'Aucune notification pour l’instant',
+      'Quand un ami acceptera ton invitation, ou quand le front d’un système que tu regardes changera, tu le verras ici.');
+  } else {
+    if (notifBox.unread) {
+      html += '<div class="actions"><button class="btn btn-primary" id="notif-read-all">' +
+        'Tout marquer comme lu (' + notifBox.unread + ')</button></div>';
+    }
+    html += '<div class="list">' + notifBox.items.map((n) =>
+      '<article class="card notif-item ' + (n.read_at ? 'read' : 'unread') +
+      '" data-notif-open="' + esc(n.id) + '" role="button" tabindex="0" aria-label="' +
+      esc(n.title + (n.read_at ? '' : ', non lue')) + '">' +
+      '<div class="row" style="align-items:flex-start">' +
+      '<span aria-hidden="true" style="font-size:1.5rem">' + notifIcon(n.type) + '</span>' +
+      '<div class="grow"><strong>' + esc(n.title) + '</strong>' +
+      (n.body ? '<p style="margin:.3rem 0">' + esc(n.body) + '</p>' : '') +
+      '<span class="small muted">' + esc(relativeTime(n.created_at)) + ' · ' +
+      esc(fmtDate(n.created_at)) + (n.read_at ? '' : ' · non lue') + '</span></div>' +
+      (n.read_at ? '' : '<span class="notif-dot" aria-hidden="true"></span>') +
+      '<button type="button" class="btn btn-ghost btn-small" data-notif-delete="' +
+      esc(n.id) + '" aria-label="Supprimer cette notification">Supprimer</button>' +
+      '</div></article>').join('') + '</div>';
+  }
+  $('#screen').innerHTML = html;
+  $('#notif-back').onclick = () => go('accueil');
+  const readAll = $('#notif-read-all');
+  if (readAll) readAll.onclick = async () => {
+    const at = nowISO();
+    notifBox.items.forEach((n) => { if (!n.read_at) n.read_at = at; });
+    notifBox.unread = 0;
+    updateNotifBadgeDom();
+    render();
+    try {
+      await apiFetch('/rest/v1/identiss_notifications?user_id=eq.' +
+        encodeURIComponent(userId()) + '&read_at=is.null',
+        { method: 'PATCH', prefer: 'return=minimal', body: { read_at: at } });
+      toast('Toutes tes notifications sont marquées comme lues.');
+    } catch (e) { toast('Marquage en attente : réessaie quand le réseau revient.'); }
+  };
+  $$('[data-notif-open]').forEach((el) => {
+    const open = () => {
+      const item = notifBox.items.find((n) => n.id === el.dataset.notifOpen);
+      if (item) openNotification(item);
+    };
+    el.onclick = open;
+    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+  });
+  $$('[data-notif-delete]').forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const item = notifBox.items.find((n) => n.id === b.dataset.notifDelete);
+      notifBox.items = notifBox.items.filter((n) => n.id !== b.dataset.notifDelete);
+      if (item && !item.read_at) notifBox.unread = Math.max(0, notifBox.unread - 1);
+      updateNotifBadgeDom();
+      render();
+      try {
+        await apiFetch('/rest/v1/identiss_notifications?id=eq.' +
+          encodeURIComponent(b.dataset.notifDelete),
+          { method: 'DELETE', prefer: 'return=minimal' });
+      } catch (err) { toast('Suppression en attente : réessaie quand le réseau revient.'); }
+    };
+  });
+}
+
 /* ---------- Navigation et rendu ---------- */
 const TABS = [
   ['accueil', '🏠', 'Accueil'], ['alters', '🌸', 'Alters'], ['inner', '🗺️', 'Inner'],
@@ -1452,7 +1642,7 @@ function render() {
   const views = {
     accueil: viewHome, alters: viewAlters, inner: viewInner,
     journal: viewJournal, chat: viewChat, amis: viewAmis,
-    galerie: viewGallery, plus: viewPlus
+    galerie: viewGallery, plus: viewPlus, notifications: viewNotifications
   };
   (views[route.tab] || viewHome)();
 }
@@ -1470,7 +1660,9 @@ function viewHome() {
     frontIds.some((id) => n.knowledge && n.knowledge[id] === 'a-transmettre'));
   let html = '<div class="row wrap"><img class="avatar" style="width:76px;height:76px" src="logo.png" alt="">' +
     '<div class="grow"><h1 style="margin:0">' + (noel ? 'Joyeux Noël ! 🎄' : 'Bonjour') + '</h1>' +
-    '<p class="muted" style="margin:.2rem 0">' + esc(S.systemName || 'Identiss — ton système, à ton rythme.') + '</p></div></div>';
+    '<p class="muted" style="margin:.2rem 0">' + esc(S.systemName || 'Identiss — ton système, à ton rythme.') + '</p></div>' +
+    '<button type="button" class="notif-square" id="home-notifications" aria-label="Ouvrir mes notifications">🔔' +
+    '<span class="notif-badge" data-notif-badge hidden></span></button></div>';
   if (demoMode) html += '<p><span class="demo-badge">🧪 Mode démo local</span></p>';
 
   if (S.settings.isSystem === null) {
@@ -1563,6 +1755,10 @@ function viewHome() {
   html += '</section>';
 
   $('#screen').innerHTML = html;
+  const homeBell = $('#home-notifications');
+  if (homeBell) homeBell.onclick = () => { notifBox.loaded = false; go('notifications'); };
+  updateNotifBadgeDom();
+  refreshNotifCount();
   const first = $('#home-first-alter');
   if (first) first.onclick = () => editMember(null);
   const change = $('#home-change-front');
