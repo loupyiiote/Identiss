@@ -21,8 +21,10 @@
   var MAX_MEDIA_BYTES = 8 * 1024 * 1024;       // par image embarquée
   var EPOCH = '1970-01-01T00:00:00.000Z';
   var IMAGE_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-    gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
-    bmp: 'image/bmp', avif: 'image/avif' };
+    jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+    svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif',
+    heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff',
+    tiff: 'image/tiff' };
   var VIDEO_EXT = { mp4: 1, mov: 1, webm: 1, mkv: 1, avi: 1, m4v: 1 };
 
   /* ---------------------------------------------------------- utilitaires */
@@ -620,39 +622,89 @@
     var missing = {};
     var videos = {};
 
-    function findEntry(value) {
-      var v = String(value).replace(/\\/g, '/').replace(/^\.?\//, '');
+    function normPath(value) {
+      var v = String(value == null ? '' : value).replace(/\\/g, '/');
       try { v = decodeURIComponent(v); } catch (e) { /* valeur telle quelle */ }
-      var lower = v.toLowerCase();
-      var i, e;
+      v = v.split(/[?#]/)[0].replace(/\/{2,}/g, '/')
+        .replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+      // Accents composés/décomposés (macOS vs Windows) : même forme des deux côtés.
+      try { v = v.normalize('NFC'); } catch (e) { /* ancien navigateur */ }
+      return v.toLowerCase();
+    }
+    function findEntry(value) {
+      var lower = normPath(value);
+      if (!lower) return null;
+      var i, e, en;
       for (i = 0; i < entries.length; i++) {
-        if (entries[i].name.toLowerCase() === lower) return entries[i];
+        if (normPath(entries[i].name) === lower) return entries[i];
       }
-      for (i = 0; i < entries.length; i++) {
-        e = entries[i];
-        if (e.name.toLowerCase().endsWith('/' + lower)) return e;
+      // Référence plus courte que le chemin ZIP (avatars/x.png -> media/avatars/x.png)
+      // ou plus longue (media/avatars/x.png -> avatars/x.png).
+      var suffix = entries.filter(function (entry) {
+        en = normPath(entry.name);
+        return en.endsWith('/' + lower) || lower.endsWith('/' + en);
+      });
+      if (suffix.length) {
+        suffix.sort(function (a, b) { return a.name.length - b.name.length; });
+        return suffix[0];
       }
       var bn = baseName(lower);
-      var matches = entries.filter(function (en) {
-        return baseName(en.name).toLowerCase() === bn;
+      var matches = entries.filter(function (entry) {
+        return baseName(normPath(entry.name)) === bn;
       });
-      return matches.length === 1 ? matches[0] : (matches[0] || null);
+      if (matches.length) {
+        matches.sort(function (a, b) { return a.name.length - b.name.length; });
+        return matches[0];
+      }
+      // Référence sans extension ou identifiant de média : même nom sans extension.
+      var stem = stemOf(lower);
+      if (stem) {
+        var stemMatches = entries.filter(function (entry) {
+          if (!IMAGE_EXT[extOf(entry.name)]) return false;
+          en = normPath(entry.name);
+          return stemOf(en) === stem || baseName(stemOf(en)) === baseName(stem) ||
+            en.endsWith('/' + stem) || stem.endsWith('/' + stemOf(en));
+        });
+        if (stemMatches.length === 1) return stemMatches[0];
+        if (stemMatches.length > 1) {
+          // Plusieurs extensions pour le même nom : préférer les formats
+          // affichables partout plutôt que de perdre l'image.
+          var pref = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'svg'];
+          stemMatches.sort(function (a, b) {
+            return pref.indexOf(extOf(a.name)) - pref.indexOf(extOf(b.name));
+          });
+          return stemMatches[0];
+        }
+      }
+      return null;
     }
 
+    var dataUriCache = {};
     function entryToDataUri(entry) {
       used[entry.name] = 1; // synchrone : évite qu'une autre association le reprenne
-      return entry.extract().then(function (bytes) {
+      if (dataUriCache[entry.name]) return dataUriCache[entry.name];
+      dataUriCache[entry.name] = entry.extract().then(function (bytes) {
         if (bytes.length > MAX_MEDIA_BYTES) {
           notImported.push('Image trop lourde non reprise : ' + entry.name +
             ' (' + Math.round(bytes.length / 1024 / 1024) + ' Mio).');
           return '';
         }
         return 'data:' + IMAGE_EXT[extOf(entry.name)] + ';base64,' + bytesToBase64(bytes);
+      }).catch(function (err) {
+        notImported.push('Image illisible dans le fichier, non reprise : ' +
+          entry.name + ' (' + (err && err.message ? err.message : 'erreur') + ').');
+        return '';
       });
+      return dataUriCache[entry.name];
     }
 
     // Résout une référence photo/bannière/image. Retourne une promesse de chaîne.
     function resolve(value, label) {
+      if (isObj(value)) {
+        value = pick(value, ['data_uri', 'dataUri', 'uri', 'url', 'path',
+          'file_path', 'filePath', 'file_name', 'fileName', 'name', 'src']);
+        if (isObj(value)) value = '';
+      }
       var v = str(value);
       if (!v) return Promise.resolve('');
       if (/^data:image\//i.test(v)) return Promise.resolve(v);
@@ -670,8 +722,9 @@
         }
         return Promise.resolve('');
       }
-      if (!IMAGE_EXT[ext] && v.indexOf('/') === -1) {
-        // Ni URL, ni chemin d'image : probablement un symbole, pas une photo.
+      if (!IMAGE_EXT[ext] && v.indexOf('/') === -1 && !findEntry(v)) {
+        // Ni URL, ni chemin d'image, ni fichier du ZIP : probablement un
+        // symbole ou un identifiant sans média, pas une photo.
         return Promise.resolve('');
       }
       var entry = entries.length ? findEntry(v) : null;
@@ -799,6 +852,21 @@
         ', limite ' + MAX_ZIP_ENTRIES + ').');
     }
     var decoder = new TextDecoder('utf-8');
+    // ZIP anciens sans drapeau UTF-8 : noms encodés en CP437 (accents).
+    var CP437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»' +
+      '░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀' +
+      'αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
+    function decodeName(bytesSlice, flags) {
+      if (flags & 0x800) return decoder.decode(bytesSlice);
+      var out = '';
+      for (var i = 0; i < bytesSlice.length; i++) {
+        var b = bytesSlice[i];
+        out += b < 128 ? String.fromCharCode(b) : (CP437[b - 128] || '�');
+      }
+      // Si le décodage CP437 donne des caractères de contrôle, c'était de l'UTF-8.
+      if (/[\u0000-\u0008\u000e-\u001f]/.test(out)) return decoder.decode(bytesSlice);
+      return out;
+    }
     var entries = [];
     var totalUncompressed = 0;
     var off = cdOffset;
@@ -806,6 +874,7 @@
       if (off + 46 > len || readU32(bytes, off) !== 0x02014b50) {
         throw new Error('Ce fichier ZIP semble abîmé : sommaire illisible.');
       }
+      var flags = readU16(bytes, off + 8);
       var method = readU16(bytes, off + 10);
       var compSize = readU32(bytes, off + 20);
       var uncompSize = readU32(bytes, off + 24);
@@ -813,7 +882,7 @@
       var extraLen = readU16(bytes, off + 30);
       var commentLen = readU16(bytes, off + 32);
       var localOffset = readU32(bytes, off + 42);
-      var name = decoder.decode(bytes.subarray(off + 46, off + 46 + nameLen));
+      var name = decodeName(bytes.subarray(off + 46, off + 46 + nameLen), flags);
       off += 46 + nameLen + extraLen + commentLen;
 
       if (!name || name.endsWith('/')) continue; // dossier
@@ -880,14 +949,14 @@
 
   var COLLECTION_ALIASES = {
     members: ['members', 'alters', 'headmates', 'parts', 'identities', 'users'],
-    groups: ['groups', 'subsystems', 'subSystems', 'groupes', 'folders'],
+    groups: ['groups', 'member_groups', 'memberGroups', 'subsystems', 'subSystems', 'groupes', 'folders'],
     links: ['links', 'relationships', 'relations', 'liens'],
     fronts: ['fronts', 'frontHistory', 'front_history', 'switches', 'fronting',
       'frontLog', 'frontEntries'],
     thoughts: ['thoughts', 'dailyThoughts', 'pensees', 'thoughtOfTheDay'],
-    journal: ['journal', 'journalEntries', 'diary', 'diaryEntries'],
+    journal: ['journal', 'journal_entries', 'journalEntries', 'diary', 'diaryEntries'],
     notes: ['notes', 'noteEntries', 'systemNotes'],
-    chat: ['chat', 'chatMessages', 'messages', 'systemChat'],
+    chat: ['chat', 'chat_channels', 'chatChannels', 'chatMessages', 'messages', 'systemChat'],
     polls: ['polls', 'sondages'],
     places: ['places', 'innerPlaces', 'locations', 'lieux'],
     importantNotes: ['importantNotes', 'infosImportantes', 'sharedNotes',
@@ -904,7 +973,14 @@
    'channels', 'chatChannels', 'innerWorld', 'dailyThought', 'state', 'data',
    'collections', 'front', 'currentFront', 'fronters', 'avatar', 'avatarUrl',
    'color', 'pronouns', 'banner', 'bannerUrl', 'memberCount', 'owner',
-   'ownerId', 'uid', 'isSystem', 'plural', 'source', 'exportDate'
+   'ownerId', 'uid', 'isSystem', 'plural', 'source', 'exportDate',
+   'assets', 'media_files', 'mediaFiles', 'files', 'systems',
+   'openplural_version', 'openpluralVersion', 'producer', 'capabilities',
+   'group_memberships', 'taxonomy_terms', 'taxonomy_assignments',
+   'custom_fields', 'custom_field_values', 'front_periods', 'front_events',
+   'front_comments', 'warnings', 'extensions', 'member_groups',
+   'journal_entries', 'chat_channels', 'export_date', 'system_name',
+   'format_version', 'user_email', 'regulation_reference'
   ].forEach(function (k) { KNOWN_ROOT_KEYS[k] = 1; });
 
   // Champs d'alter connus ou à ignorer sans les transformer en infos libres.
@@ -921,7 +997,14 @@
    'pkId', 'privacy', 'private', 'isPrivate', 'visibility', 'preventFront',
    'preventsFronting', 'keepProxy', 'tupperboxId', 'proxyTags', 'groups',
    'groupIds', 'front', 'fronting', 'isFronting', 'lastFront', '_src',
-   'birthday', 'birthdate', 'gender', 'species', 'source', 'origin'
+   'birthday', 'birthdate', 'gender', 'species', 'source', 'origin',
+   'display_name', 'is_archived', 'is_custom_front', 'avatar_path',
+   'avatar_media_path', 'avatarPath', 'avatarMediaPath', 'avatar_asset_id',
+   'avatarAssetId', 'banner_path', 'banner_media_path', 'bannerPath',
+   'bannerMediaPath', 'banner_asset_id', 'bannerAssetId', 'photo_path',
+   'image_path', 'profile_picture', 'system_id', 'systemId', 'sort_order',
+   'custom_field_values', 'created_at', 'updated_at', 'source_refs',
+   'extensions'
   ].forEach(function (k) { MEMBER_KNOWN[k] = 1; });
 
   function containersOf(root) {
@@ -999,7 +1082,8 @@
     /* Définitions de champs personnalisés (Simply Plural & co). */
     var customFieldDefs = {}; // id -> libellé
     var defsRaw = getCollection(root,
-      ['customFields', 'customFieldDefinitions', 'fieldDefinitions']) || [];
+      ['customFields', 'custom_fields', 'customFieldDefinitions',
+       'fieldDefinitions']) || [];
     defsRaw.forEach(function (def) {
       if (!isObj(def)) return;
       var label = str(pick(def, ['name', 'label', 'title']));
@@ -1019,7 +1103,8 @@
         if (!seen[k]) { seen[k] = 1; infos.push({ label: label, value: value }); }
       }
       // Valeurs de champs personnalisés : tableau, objet, ou définitions liées.
-      ['customFields', 'customFieldValues', 'fields'].forEach(function (key) {
+      ['customFields', 'customFieldValues', 'custom_field_values',
+       'fields'].forEach(function (key) {
         var v = raw[key];
         if (Array.isArray(v)) {
           v.forEach(function (item) {
@@ -1079,6 +1164,61 @@
       return infos;
     }
 
+    /* Registre de médias : OpenPlural assets[] (avatar_asset_id -> asset),
+       PluralSpace media_files[], ou files[]. Chaque entrée peut porter
+       uri/path/file_name, data_uri ou data_base64. */
+    var mediaRegistry = {};
+    var mediaByMember = {}; // memberId + ':' + kind -> référence
+    ['assets', 'media_files', 'mediaFiles', 'files', 'media'].forEach(function (key) {
+      arrValues(root[key]).filter(isObj).forEach(function (asset) {
+        var aid = str(pick(asset, ['id', '_id', 'uuid', 'asset_id', 'media_id']));
+        var ref = mediaRefOf(asset);
+        if (aid && ref) mediaRegistry[aid] = ref;
+        var ownerId = str(pick(asset, ['member_id', 'memberId', 'owner_id',
+          'ownerId', 'subject_id', 'subjectId']));
+        var kind = normKey(pick(asset, ['kind', 'type', 'role', 'purpose']));
+        if (ownerId && ref) {
+          if (kind.indexOf('banner') !== -1 || kind.indexOf('cover') !== -1 ||
+              kind.indexOf('header') !== -1) {
+            mediaByMember[ownerId + ':banner'] = ref;
+          } else if (kind.indexOf('avatar') !== -1 || kind.indexOf('photo') !== -1 ||
+              kind.indexOf('profile') !== -1 || !kind) {
+            mediaByMember[ownerId + ':photo'] = ref;
+          }
+        }
+      });
+    });
+    function mediaRefOf(obj) {
+      if (!isObj(obj)) return obj;
+      var dataUri = str(pick(obj, ['data_uri', 'dataUri']));
+      if (dataUri) return dataUri;
+      var b64 = str(pick(obj, ['data_base64', 'dataBase64', 'base64', 'data']));
+      if (b64 && /^[A-Za-z0-9+/=\s]+$/.test(b64) && b64.length > 40) {
+        var mime = str(pick(obj, ['mime_type', 'mimeType', 'content_type',
+          'contentType'])) || 'image/png';
+        return 'data:' + mime + ';base64,' + b64.replace(/\s+/g, '');
+      }
+      return pick(obj, ['uri', 'url', 'path', 'file_path', 'filePath',
+        'media_path', 'mediaPath', 'avatar_path', 'avatar_media_path',
+        'file_name', 'fileName', 'filename', 'name', 'src']);
+    }
+    // Référence photo/bannière d'un enregistrement : champ direct, objet
+    // média, identifiant d'asset du registre, ou asset rattaché au membre.
+    function memberMediaRef(raw, aliases, kind) {
+      var ref = pick(raw, aliases);
+      if (isObj(ref)) ref = mediaRefOf(ref);
+      if (ref != null && ref !== '' && mediaRegistry[String(ref)]) {
+        return mediaRegistry[String(ref)];
+      }
+      if ((ref == null || ref === '') && kind) {
+        var sid = sourceIdOf(raw);
+        if (sid && mediaByMember[sid + ':' + kind]) {
+          return mediaByMember[sid + ':' + kind];
+        }
+      }
+      return ref;
+    }
+
     /* Alters */
     var membersRaw = getCollection(root, COLLECTION_ALIASES.members) || [];
     // « users » Simply Plural peut contenir le compte, pas les alters :
@@ -1097,9 +1237,11 @@
       }
       var member = {
         id: idOf(raw, 'm', memberSeen),
-        name: pickStr(raw, ['name', 'displayName', 'label']) || 'Alter sans nom',
+        name: pickStr(raw, ['name', 'displayName', 'display_name', 'label']) || 'Alter sans nom',
         pronouns: pickStr(raw, ['pronouns', 'pronoun']),
-        role: pickStr(raw, ['role', 'function']),
+        role: Array.isArray(raw.role)
+          ? raw.role.map(function (r) { return str(r); }).filter(Boolean).join(', ')
+          : pickStr(raw, ['role', 'function']),
         color: color(pick(raw, ['color', 'colour'])),
         symbol: symbol,
         age: str(pick(raw, ['age'])),
@@ -1111,21 +1253,27 @@
         customInfos: memberCustomInfos(raw),
         privateNotes: pickText(raw, ['privateNotes', 'notes', 'note']),
         photo: '', banner: '',
-        archived: bool(pick(raw, ['archived', 'isArchived'])),
-        createdAt: dateOr(pick(raw, ['createdAt', 'created', 'dateCreated']), fallbackDate),
+        archived: bool(pick(raw, ['archived', 'isArchived', 'is_archived'])),
+        createdAt: dateOr(pick(raw, ['createdAt', 'created_at', 'created', 'dateCreated']), fallbackDate),
         updatedAt: null,
         _src: srcOf(raw)
       };
-      member.updatedAt = dateOr(pick(raw, ['updatedAt', 'updated']), member.createdAt);
+      member.updatedAt = dateOr(pick(raw, ['updatedAt', 'updated_at', 'updated']), member.createdAt);
       members.push(member);
       var sid = sourceIdOf(raw);
       if (sid) memberByRef[sid] = member;
       memberByRef[member.id] = member;
       if (!memberByRef[normKey(member.name)]) memberByRef[normKey(member.name)] = member;
 
-      var photoRef = pick(raw, ['photo', 'avatarUrl', 'avatar_url', 'avatar',
-        'profilePicture', 'picture', 'image']);
-      var bannerRef = pick(raw, ['banner', 'bannerUrl', 'banner_url', 'cover', 'header']);
+      var photoRef = memberMediaRef(raw, ['photo', 'avatarUrl', 'avatar_url',
+        'avatar_path', 'avatar_media_path', 'avatarPath', 'avatarMediaPath',
+        'photo_path', 'image_path', 'avatar', 'profilePicture',
+        'profile_picture', 'picture', 'image', 'avatar_asset_id',
+        'avatarAssetId', 'avatar_id', 'avatarId'], 'photo');
+      var bannerRef = memberMediaRef(raw, ['banner', 'bannerUrl', 'banner_url',
+        'banner_path', 'banner_media_path', 'bannerPath', 'bannerMediaPath',
+        'cover', 'header', 'banner_asset_id', 'bannerAssetId',
+        'banner_id', 'bannerId'], 'banner');
       mediaJobs.push(ctx.media.resolve(photoRef, 'la photo de ' + member.name)
         .then(function (uri) {
           member.photo = uri;
@@ -1160,9 +1308,11 @@
     }
     // Auteur d'un contenu : { memberId, authorName } (nom gardé si inconnu).
     function authorOf(raw) {
-      var ref = pick(raw, ['memberId', 'member', 'authorId', 'author', 'senderId',
-        'sender', 'userId', 'user', 'createdBy', 'by']);
-      var nameHint = pickStr(raw, ['authorName', 'senderName', 'memberName']);
+      var ref = pick(raw, ['memberId', 'member_id', 'member', 'authorId',
+        'author', 'senderId', 'sender', 'userId', 'user', 'createdBy', 'by',
+        'created_by_member']);
+      var nameHint = pickStr(raw, ['authorName', 'senderName', 'memberName',
+        'member_name']);
       var member = resolveMember(ref);
       if (member) return { memberId: member.id, authorName: nameHint || '' };
       var unknown = nameHint || (typeof ref === 'string' && ref.length <= 60 &&
@@ -1236,13 +1386,13 @@
     var frontsRaw = getCollection(root, COLLECTION_ALIASES.fronts) || [];
     var intervals = [];
     frontsRaw.filter(isObj).forEach(function (raw) {
-      var start = parseDate(pick(raw, ['start', 'startTime', 'startedAt', 'from',
-        'timestamp', 'date', 'createdAt']));
+      var start = parseDate(pick(raw, ['start', 'startTime', 'startedAt',
+        'started_at', 'from', 'timestamp', 'date', 'createdAt', 'created_at']));
       if (!start) {
         noteDropped('front-nodate', 'Front(s) sans date de début ignoré(s).');
         return;
       }
-      var endRaw = pick(raw, ['end', 'endTime', 'endedAt', 'to', 'until']);
+      var endRaw = pick(raw, ['end', 'endTime', 'endedAt', 'ended_at', 'to', 'until']);
       var end = endRaw == null ? null : parseDate(endRaw);
       if (end && end < start) end = start;
       var comment = pickText(raw, ['comment', 'note', 'customStatus', 'desc']);
@@ -1268,8 +1418,9 @@
         });
       }
       if (!added) {
-        var single = resolveMember(pick(raw, ['memberId', 'member', 'alterId',
-          'alter', 'headmateId', 'userId']));
+        var single = resolveMember(pick(raw, ['memberId', 'member_id', 'member',
+          'alterId', 'alter', 'headmateId', 'userId']) ||
+          (raw.member_name ? raw.member_name : undefined));
         if (single) {
           intervals.push({
             memberId: single.id,
@@ -1483,7 +1634,9 @@
           createdAt: dateOr(pick(raw, ['createdAt', 'created']), fallbackDate),
           _src: srcOf(raw)
         };
-        var imageRef = pick(raw, ['image', 'imageUrl', 'photo', 'picture', 'avatarUrl']);
+        var imageRef = memberMediaRef(raw, ['image', 'imageUrl', 'image_url',
+          'image_path', 'photo', 'picture', 'avatarUrl', 'avatar_path',
+          'image_asset_id', 'asset_id'], 'photo');
         mediaJobs.push(ctx.media.resolve(imageRef, 'l’image du lieu ' + place.name)
           .then(function (uri) {
             place.image = uri;
@@ -1530,7 +1683,9 @@
         if (sid) personByRef[sid] = person;
         personByRef[person.id] = person;
         if (!personByRef[normKey(person.name)]) personByRef[normKey(person.name)] = person;
-        var photoRef = pick(raw, ['photo', 'avatarUrl', 'avatar', 'image', 'picture']);
+        var photoRef = memberMediaRef(raw, ['photo', 'avatarUrl', 'avatar_url',
+          'avatar_path', 'avatar_media_path', 'avatar', 'image', 'picture',
+          'avatar_asset_id', 'asset_id'], 'photo');
         mediaJobs.push(ctx.media.resolve(photoRef, 'la photo de ' + person.name)
           .then(function (uri) {
             person.photo = uri;
@@ -2136,9 +2291,18 @@
     }
   }
 
-  function mergeImport(currentRaw, incomingRaw, mode) {
+  // report (optionnel) : rempli avec le compte rendu exact de l'import
+  // { altersAjoutes, photosAjoutees, photosCompletees, bannieresAjoutees,
+  //   bannieresCompletees } — « complétées » = fiche déjà présente sans
+  //   image, à qui l'import a apporté la photo/bannière manquante.
+  function mergeImport(currentRaw, incomingRaw, mode, report) {
     var current = normalizeState(currentRaw);
     var incoming = normalizeState(incomingRaw);
+    var rep = report && typeof report === 'object' ? report : null;
+    if (rep) {
+      rep.altersAjoutes = 0; rep.photosAjoutees = 0; rep.photosCompletees = 0;
+      rep.bannieresAjoutees = 0; rep.bannieresCompletees = 0;
+    }
 
     if (mode === 'replace') {
       var replaced = clone(incoming);
@@ -2158,6 +2322,13 @@
         }
       }
       if (!replaced.systemName) replaced.systemName = current.systemName;
+      if (rep) {
+        rep.altersAjoutes = replaced.members.length;
+        rep.photosAjoutees = replaced.members.filter(function (m) {
+          return str(m.photo); }).length;
+        rep.bannieresAjoutees = replaced.members.filter(function (m) {
+          return str(m.banner); }).length;
+      }
       return normalizeState(replaced);
     }
 
@@ -2275,27 +2446,82 @@
     order.forEach(function (collection) {
       var target = result[collection];
       var bySrc = {}, byKey = {}, byId = {};
+      // Pour les alters, une clé de contenu partagée par plusieurs fiches
+      // (homonymes presque vides) ne doit fusionner personne à l'aveugle.
+      var keyCounts = {}, incomingKeyCounts = {};
+      if (collection === 'members') {
+        target.forEach(function (item) {
+          var k = contentKey(collection, item);
+          keyCounts[k] = (keyCounts[k] || 0) + 1;
+        });
+        incoming[collection].forEach(function (rawItem) {
+          var it = transform(collection, rawItem);
+          if (!it) return;
+          var k = contentKey(collection, it);
+          incomingKeyCounts[k] = (incomingKeyCounts[k] || 0) + 1;
+        });
+      }
       target.forEach(function (item) {
         if (item._src) bySrc[item._src] = item;
-        byKey[contentKey(collection, item)] = item;
+        var k = contentKey(collection, item);
+        if (collection !== 'members' ||
+            (keyCounts[k] === 1 && incomingKeyCounts[k] === 1)) {
+          byKey[k] = item;
+        }
         byId[item.id] = item;
       });
+      // Repli par nom : une fiche déjà présente (créée à la main, importée
+      // du prototype, ou modifiée depuis l'import, donc clé de contenu
+      // différente et parfois sans _src) doit recevoir ses photos
+      // manquantes au lieu de créer un doublon. Uniquement si le nom est
+      // unique des deux côtés, pour ne jamais fusionner deux homonymes.
+      var nameFallback = {};
+      if (collection === 'members' || collection === 'people' ||
+          collection === 'places') {
+        var currentNameCount = {}, incomingNameCount = {};
+        target.forEach(function (item) {
+          var k = normKey(item.name);
+          currentNameCount[k] = (currentNameCount[k] || 0) + 1;
+        });
+        incoming[collection].forEach(function (item) {
+          var k = normKey(item.name);
+          incomingNameCount[k] = (incomingNameCount[k] || 0) + 1;
+        });
+        target.forEach(function (item) {
+          var k = normKey(item.name);
+          if (k && currentNameCount[k] === 1 && incomingNameCount[k] === 1) {
+            nameFallback[k] = item;
+          }
+        });
+      }
       incoming[collection].forEach(function (rawItem) {
         var item = transform(collection, rawItem);
         if (!item) return;
         var existing = (item._src && bySrc[item._src]) ||
-          byKey[contentKey(collection, item)] || null;
+          byKey[contentKey(collection, item)] ||
+          nameFallback[normKey(item.name)] || null;
         if (existing) {
+          var hadPhoto = collection === 'members' && !!str(existing.photo);
+          var hadBanner = collection === 'members' && !!str(existing.banner);
           mergeDuplicate(collection, existing, item);
+          if (rep && collection === 'members') {
+            if (!hadPhoto && str(existing.photo)) rep.photosCompletees++;
+            if (!hadBanner && str(existing.banner)) rep.bannieresCompletees++;
+          }
           if (collection === 'members') memberMap[rawItem.id] = existing.id;
           if (collection === 'people') peopleMap[rawItem.id] = existing.id;
           return;
         }
         if (byId[item.id]) item.id = uid(prefixes[collection]); // collision d'ID
         target.push(item);
+        if (rep && collection === 'members') {
+          rep.altersAjoutes++;
+          if (str(item.photo)) rep.photosAjoutees++;
+          if (str(item.banner)) rep.bannieresAjoutees++;
+        }
         byId[item.id] = item;
         if (item._src) bySrc[item._src] = item;
-        byKey[contentKey(collection, item)] = item;
+        if (collection !== 'members') byKey[contentKey(collection, item)] = item;
         if (collection === 'members') {
           memberMap[rawItem.id] = item.id;
           currentMemberIds[item.id] = 1;
