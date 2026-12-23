@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v12';
+const APP_VERSION = 'v13';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -46,6 +46,38 @@ function durationText(ms) {
   if (h < 24) return h + ' h' + (r ? ' ' + String(r).padStart(2, '0') : '');
   return Math.floor(h / 24) + ' j ' + (h % 24) + ' h';
 }
+/* Date importante d'un alter : stockée en YYYY-MM-DD, rappel annuel jour+mois. */
+const MONTHS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin',
+  'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+function validImportantDate(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim());
+  if (!m) return '';
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+  return m[1] + '-' + m[2] + '-' + m[3];
+}
+function importantDateLabel(v) {
+  const date = validImportantDate(v);
+  if (!date) return '';
+  const [y, mo, d] = date.split('-').map(Number);
+  const base = (d === 1 ? '1er' : d) + ' ' + MONTHS_FR[mo - 1];
+  return y === new Date().getFullYear() ? base : base + ' ' + y;
+}
+function isImportantDateToday(v, today) {
+  const date = validImportantDate(v);
+  if (!date) return false;
+  const now = today || new Date();
+  const [, mo, d] = date.split('-').map(Number);
+  if (mo === now.getMonth() + 1 && d === now.getDate()) return true;
+  // 29 février : fêté le 28 les années sans 29.
+  const leap = (now.getFullYear() % 4 === 0 && now.getFullYear() % 100 !== 0) ||
+    now.getFullYear() % 400 === 0;
+  return mo === 2 && d === 29 && !leap && now.getMonth() === 1 && now.getDate() === 28;
+}
+function todaysImportantMembers(today) {
+  return S.members.filter((m) => !m.archived && isImportantDateToday(m.importantDate, today));
+}
 
 /* ---------- État ---------- */
 function emptyState() {
@@ -63,7 +95,8 @@ function emptyState() {
       publicFields: { systemName: false, front: false, alters: false, description: false }
     },
     members: [], groups: [], links: [], fronts: [], thoughts: [], journal: [],
-    notes: [], chat: [], polls: [], places: [], importantNotes: [], people: []
+    notes: [], chat: [], polls: [], places: [], importantNotes: [], people: [],
+    gallery: []
   };
 }
 function normalizeState(input) {
@@ -76,7 +109,7 @@ function normalizeState(input) {
   s.settings = Object.assign({}, base.settings, (s && s.settings) || {});
   s.settings.sharing = Object.assign({}, base.settings.sharing, s.settings.sharing || {});
   s.settings.publicFields = Object.assign({}, base.settings.publicFields, s.settings.publicFields || {});
-  ['members','groups','links','fronts','thoughts','journal','notes','chat','polls','places','importantNotes','people']
+  ['members','groups','links','fronts','thoughts','journal','notes','chat','polls','places','importantNotes','people','gallery']
     .forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
   if (!['noel','clair','nuit','auto'].includes(s.settings.theme)) s.settings.theme = 'noel';
   if (!['standard','confort','malvoyance'].includes(s.settings.access)) s.settings.access = 'standard';
@@ -745,6 +778,7 @@ function fieldHtml(f) {
       (f.value ? ' checked' : '') + '> <span>' + esc(f.label) + '</span></label>';
   } else if (f.type === 'image') {
     control = '<input type="file" id="' + id + '" data-key="' + f.key + '" accept="image/*">' +
+      '<img class="banner" data-preview="' + f.key + '" style="height:auto;max-height:260px;margin-top:.5rem" alt="Aperçu de l’image choisie" hidden>' +
       (f.value ? '<img class="banner" style="height:110px;margin-top:.5rem" src="' + esc(f.value) + '" alt="Image actuelle">' +
         '<label class="check"><input type="checkbox" data-remove="' + f.key + '"> <span>Retirer cette image</span></label>' : '') +
       '<span class="small muted">Image compressée automatiquement avant enregistrement.</span>';
@@ -807,6 +841,16 @@ function openForm(title, fields, onSave, saveLabel) {
         }
         if (f.type === 'members') {
           bindRowSearch(root, '#search-' + f.key, 'data-member-row-' + f.key);
+        }
+        if (f.type === 'image') {
+          const input = root.querySelector('[data-key="' + f.key + '"]');
+          const preview = root.querySelector('[data-preview="' + f.key + '"]');
+          if (input && preview) input.addEventListener('change', () => {
+            const file = input.files && input.files[0];
+            if (!file) { preview.hidden = true; preview.removeAttribute('src'); return; }
+            preview.src = URL.createObjectURL(file);
+            preview.hidden = false;
+          });
         }
       });
       $('#generic-form', root).addEventListener('submit', async (e) => {
@@ -884,6 +928,8 @@ function activityItems(limit) {
   S.polls.forEach((p) => items.push({ at: p.createdAt, icon: '🗳️', text: 'Sondage : ' + p.question }));
   S.places.forEach((p) => items.push({ at: p.createdAt, icon: '🗺️', text: 'Lieu de l’inner : ' + p.name }));
   S.importantNotes.forEach((n) => items.push({ at: n.createdAt, icon: '📌', text: 'Info importante : ' + n.title }));
+  (S.gallery || []).forEach((g) => items.push({ at: g.createdAt, icon: '🖼️',
+    text: 'Dessin de ' + memberName(g.authorId, g.authorName || 'un alter') + (g.title ? ' : ' + g.title : '') }));
   return items.filter((i) => i.at).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, limit || 30);
 }
 
@@ -1226,7 +1272,8 @@ function registerSW() {
 /* ---------- Navigation et rendu ---------- */
 const TABS = [
   ['accueil', '🏠', 'Accueil'], ['alters', '🌸', 'Alters'], ['inner', '🗺️', 'Inner'],
-  ['journal', '📖', 'Journal'], ['chat', '💬', 'Chat'], ['amis', '🤝', 'Amis'], ['plus', '☰', 'Plus']
+  ['journal', '📖', 'Journal'], ['chat', '💬', 'Chat'], ['amis', '🤝', 'Amis'],
+  ['galerie', '🖼️', 'Galerie'], ['plus', '☰', 'Plus']
 ];
 function go(tab, view, id, extra) {
   route = { tab, view: view || 'home', id: id || null, extra: extra || null };
@@ -1246,7 +1293,8 @@ function render() {
   updateSyncBadge();
   const views = {
     accueil: viewHome, alters: viewAlters, inner: viewInner,
-    journal: viewJournal, chat: viewChat, amis: viewAmis, plus: viewPlus
+    journal: viewJournal, chat: viewChat, amis: viewAmis,
+    galerie: viewGallery, plus: viewPlus
   };
   (views[route.tab] || viewHome)();
 }
@@ -1314,6 +1362,18 @@ function viewHome() {
   }
   html += '</section>';
 
+  const todaysDates = todaysImportantMembers();
+  if (todaysDates.length) {
+    html += '<section class="card"><h2>🎂 Aujourd’hui, c’est la date de ' +
+      esc(todaysDates.map((m) => m.name).join(' et ')) + '</h2>' +
+      todaysDates.map((m) =>
+        '<div class="row" style="margin:.45rem 0">' + avatarHtml(m, 52) +
+        '<div class="grow"><strong>' + esc(m.name) + '</strong><br>' +
+        '<span class="muted">🎂 ' + esc(importantDateLabel(m.importantDate)) + '</span></div>' +
+        '<button class="btn btn-ghost btn-small" data-open-date-member="' + esc(m.id) + '">Ouvrir sa fiche</button></div>').join('') +
+      '</section>';
+  }
+
   if (toTransmit.length) {
     html += '<section class="card"><h2>📌 À transmettre</h2><p>' + toTransmit.length +
       ' info(s) importante(s) à transmettre à l’alter au front.</p>' +
@@ -1331,6 +1391,7 @@ function viewHome() {
     (S.thoughts.length ? '<button class="btn btn-ghost" id="thought-history">Historique</button>' : '') + '</div></section>';
 
   html += '<div class="actions"><button class="btn btn-green" id="home-bloc">📌 Bloc-notes du système</button>' +
+    '<button class="btn btn-ghost" id="home-gallery">🖼️ Galerie du système</button>' +
     '<button class="btn btn-ghost" id="home-inner">🗺️ Voir l’inner</button></div>';
 
   const activity = activityItems(8);
@@ -1379,7 +1440,11 @@ function viewHome() {
   if (amisBtn) amisBtn.onclick = () => go('amis');
   const amiAccept = $('#home-ami-accept');
   if (amiAccept) amiAccept.onclick = () => go('amis');
+  $$('[data-open-date-member]').forEach((b) => {
+    b.onclick = () => go('alters', 'member', b.dataset.openDateMember);
+  });
   $('#home-bloc').onclick = () => go('plus', 'blocnotes');
+  $('#home-gallery').onclick = () => go('galerie');
   $('#home-inner').onclick = () => go('inner');
 }
 function openFrontPicker() {
@@ -1504,6 +1569,9 @@ function editMember(member) {
     { key: 'music', label: '🎵 Musique représentative', value: m.music || '',
       hint: 'Titre — Artiste, ou lien collé',
       help: 'Écris le titre et l’artiste, ou colle un lien Spotify / YouTube / Apple Music.' },
+    { key: 'importantDate', label: '🎂 Anniversaire / date importante', type: 'date',
+      value: validImportantDate(m.importantDate),
+      help: 'La date qui compte pour cet alter. Laisse vide si tu ne veux pas en mettre.' },
     { key: 'color', label: 'Couleur', type: 'color', value: m.color || '#db2777' },
     { key: 'photo', label: 'Photo de profil', type: 'image', value: m.photo || '' },
     { key: 'banner', label: 'Bannière', type: 'image', value: m.banner || '' },
@@ -1513,6 +1581,7 @@ function editMember(member) {
     { key: 'customInfos', label: 'Infos libres (une par ligne, « Libellé : valeur »)', type: 'infos', value: m.customInfos || [] },
     { key: 'privateNotes', label: 'Notes privées', type: 'textarea', value: m.privateNotes || '' }
   ], (v) => {
+    v.importantDate = validImportantDate(v.importantDate);
     const item = Object.assign({}, m, v, { id: m.id || uid(), archived: !!m.archived });
     upsert('members', item);
     go('alters', 'member', item.id);
@@ -1547,6 +1616,12 @@ function viewMember(id) {
       '<p style="font-size:1.1rem;overflow-wrap:anywhere">' + esc(String(m.music).trim()) + '</p>' +
       '<a class="btn btn-primary" href="' + esc(music.href) + '" target="_blank" rel="noopener noreferrer">' +
       esc(music.label) + '</a></section>';
+  }
+  if (validImportantDate(m.importantDate)) {
+    html += '<section class="card"><h2>🎂 Anniversaire / date importante</h2>' +
+      '<p style="font-size:1.15rem">🎂 ' + esc(importantDateLabel(m.importantDate)) + '</p>' +
+      (isImportantDateToday(m.importantDate)
+        ? '<p><span class="chip on">C’est aujourd’hui ! 🎉</span></p>' : '') + '</section>';
   }
   const sections = [
     ['À propos', m.about], ['Ce qui l’apaise', m.soothes], ['À éviter', m.avoid], ['Notes privées', m.privateNotes]
@@ -2431,6 +2506,119 @@ function viewAmis() {
   });
 }
 
+/* ---------- Galerie du système ---------- */
+function galleryAuthor(item) {
+  return memberById(item.authorId) ||
+    { name: item.authorName || 'Alter inconnu', color: '#94a3b8' };
+}
+function galleryAlt(item) {
+  const author = galleryAuthor(item).name;
+  return item.title
+    ? 'Dessin « ' + item.title + ' » par ' + author
+    : 'Dessin par ' + author;
+}
+function openGalleryItem(id) {
+  const item = S.gallery.find((g) => g.id === id);
+  if (!item) return;
+  const author = galleryAuthor(item);
+  const member = memberById(item.authorId);
+  openModal(item.title || 'Dessin du système',
+    '<img class="gallery-big" src="' + esc(item.image) + '" alt="' + esc(galleryAlt(item)) + '">' +
+    (item.title ? '<h3 style="margin-bottom:.2rem">' + esc(item.title) + '</h3>' : '') +
+    '<div class="row" style="margin:.6rem 0">' + avatarHtml(member || author, 44) +
+    '<div class="grow">par <strong>' + esc(author.name) + '</strong>' +
+    '<br><span class="small muted">Ajouté le ' + esc(fmtDate(item.createdAt, { day: 'numeric', month: 'long', year: 'numeric' })) + '</span></div></div>' +
+    '<div class="actions">' +
+    (member ? '<button class="btn btn-ghost" id="gallery-author">Ouvrir la fiche de ' + esc(member.name) + '</button>' : '') +
+    '<button class="btn btn-danger" id="gallery-delete">Supprimer ce dessin</button></div>',
+    (root) => {
+      const authorBtn = $('#gallery-author', root);
+      if (authorBtn) authorBtn.onclick = () => { closeModal(); go('alters', 'member', member.id); };
+      $('#gallery-delete', root).onclick = () => {
+        confirmModal('Supprimer ce dessin ?',
+          'Supprimer définitivement ' + (item.title ? '« ' + item.title + ' »' : 'ce dessin') +
+          ' de ' + author.name + ' ? Cette action ne peut pas être annulée.',
+          'Oui, supprimer', () => {
+            S.gallery = S.gallery.filter((g) => g.id !== item.id);
+            touch(); render(); toast('Dessin supprimé.');
+          });
+      };
+    });
+}
+function addGalleryDrawing() {
+  const options = memberOptions(false);
+  if (!options.length) {
+    openModal('🖼️ Galerie du système',
+      '<p>Pour ajouter un dessin, il faut d’abord un alter : c’est son nom qui sera écrit sous le dessin.</p>' +
+      '<button class="btn btn-primary btn-big" id="gallery-first-alter">Créer mon premier alter</button>',
+      (root) => {
+        $('#gallery-first-alter', root).onclick = () => { closeModal(); editMember(null); };
+      });
+    return;
+  }
+  const front = currentFront();
+  const frontAuthor = front && front.entries && front.entries[0]
+    ? front.entries[0].memberId : '';
+  const defaultAuthor = options.some((o) => o.value === frontAuthor)
+    ? frontAuthor : options[0].value;
+  openForm('Ajouter un dessin', [
+    { key: 'image', label: '🖼️ Le dessin', type: 'image', required: true },
+    { key: 'authorId', label: 'Qui a fait ce dessin ?', type: 'select', member: true,
+      options, value: defaultAuthor },
+    { key: 'title', label: 'Titre (facultatif)', value: '', hint: 'Le titre du dessin…' }
+  ], (v) => {
+    const author = memberById(v.authorId);
+    if (!author) { toast('Choisis l’alter qui a fait ce dessin.'); return; }
+    if (stateSize() + String(v.image || '').length > 7400000) {
+      toast('La galerie est presque pleine : exporte une sauvegarde, puis supprime quelques dessins avant d’en ajouter.');
+      return;
+    }
+    S.gallery.unshift({
+      id: uid(), image: v.image, title: v.title,
+      authorId: author.id, authorName: author.name, createdAt: nowISO()
+    });
+    touch(); render(); toast('Dessin ajouté à la galerie, signé ' + author.name + '.');
+  }, 'Ajouter à la galerie');
+}
+function viewGallery() {
+  const items = S.gallery.slice()
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .filter((g) => matchesSearch([g.title, galleryAuthor(g).name, g.authorName].join(' ')));
+  let html = pageTitle('🖼️ Galerie du système',
+      'Les dessins des alters, avec le nom de qui les a faits en dessous.') +
+    '<button class="btn btn-primary btn-big" id="gallery-new">+ Ajouter un dessin</button>' +
+    searchBar('Rechercher un titre ou un alter…');
+  if (!S.gallery.length) {
+    html += emptyHtml('🖼️', 'La galerie est encore vide',
+      'Ajoute le premier dessin : choisis une image depuis ton téléphone, dis quel alter l’a fait, ' +
+      'et son nom apparaîtra en dessous du dessin.',
+      '<button class="btn btn-green" id="gallery-new-empty">Ajouter le premier dessin</button>');
+  } else if (!items.length) {
+    html += emptyHtml('🔍', 'Aucun dessin trouvé', 'Essaie un autre titre ou un autre nom d’alter.');
+  } else {
+    html += '<div class="gallery-grid">' + items.map((g) => {
+      const author = galleryAuthor(g);
+      const member = memberById(g.authorId);
+      return '<article class="gallery-card">' +
+        '<button type="button" class="gallery-open" data-open-gallery="' + esc(g.id) +
+        '" aria-label="Ouvrir en grand : ' + esc(galleryAlt(g)) + '">' +
+        '<img src="' + esc(g.image) + '" alt="' + esc(galleryAlt(g)) + '" loading="lazy"></button>' +
+        '<div class="gallery-caption">' +
+        (g.title ? '<strong>' + esc(g.title) + '</strong><br>' : '') +
+        '<span class="gallery-author">' + avatarHtml(member || author, 30) +
+        '<span>par <strong>' + esc(author.name) + '</strong></span></span></div></article>';
+    }).join('') + '</div>';
+  }
+  $('#screen').innerHTML = html;
+  bindSearch(render);
+  $('#gallery-new').onclick = addGalleryDrawing;
+  const emptyBtn = $('#gallery-new-empty');
+  if (emptyBtn) emptyBtn.onclick = addGalleryDrawing;
+  $$('[data-open-gallery]').forEach((b) => {
+    b.onclick = () => openGalleryItem(b.dataset.openGallery);
+  });
+}
+
 /* ---------- Plus ---------- */
 function viewPlus() {
   const views = {
@@ -3123,7 +3311,7 @@ function viewTransfer() {
   $('#screen').innerHTML = plusBack('Export et import',
     'Sauvegarde Identiss, ou reprends tes données Simply Plural / PluralSpace.') +
     '<section class="card"><h2>Exporter</h2>' +
-    '<p>Un fichier JSON avec alters, front, inner, journal, chat, sondages, bloc-notes et proches. ' +
+    '<p>Un fichier JSON avec alters, front, inner, journal, chat, sondages, bloc-notes, proches et galerie. ' +
     'Sans compte, sans PIN, sans secret.</p>' +
     '<button class="btn btn-primary btn-big" id="export-btn">Exporter identiss-export.json</button></section>' +
     '<section class="card"><h2>Importer</h2>' +
@@ -3173,7 +3361,7 @@ function countsHtml(counts) {
     alters: 'Alters', photos: 'Photos', bannieres: 'Bannières', fronts: 'Fronts / historique',
     groupes: 'Groupes', liens: 'Liens', journal: 'Journal', notes: 'Notes', chat: 'Chat',
     sondages: 'Sondages', pensees: 'Pensées', lieux: 'Lieux de l’inner',
-    infosImportantes: 'Infos importantes', proches: 'Proches'
+    infosImportantes: 'Infos importantes', proches: 'Proches', galerie: 'Dessins de la galerie'
   };
   return '<dl class="kv">' + Object.entries(labels)
     .filter(([k]) => counts && counts[k])
