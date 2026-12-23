@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v20';
+const APP_VERSION = 'v21';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -4204,6 +4204,11 @@ function showImportPreview(parsed) {
             (s === chosen ? ' selected' : '') + '>' + esc(s.systemName || s.name || ('Système ' + (i + 1))) + '</option>').join('') +
           '</select></label>' : '') +
       countsHtml(counts) +
+      '<p>📷 <strong>' + (counts.photos || 0) + ' photo(s) d’alters</strong> et <strong>' +
+      (counts.bannieres || 0) + ' bannière(s)</strong> seront importées' + '. En fusion, elles compléteront les fiches déjà présentes ' +
+      'sans photo, sans doublon et sans écraser tes modifications. ' +
+      'Les images sont compressées automatiquement avant enregistrement pour ' +
+      'que la synchronisation reste légère, même avec beaucoup d’alters.</p>' +
       ((chosen.notImported || []).length
         ? '<h3>Ce qui ne sera pas repris</h3><ul>' +
           chosen.notImported.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>' : '') +
@@ -4224,16 +4229,124 @@ function showImportPreview(parsed) {
   }
   draw();
 }
-function applyImport(parsed, mode) {
+/* Images importées : compressées comme les photos ajoutées à la main,
+   mais plus petites pour les avatars (environ 190 alters : à 900 px,
+   l'état synchronisé exploserait et la synchro refuserait tout).
+   On réduit davantage plutôt que de perdre une image en silence. */
+async function shrinkImportedImage(dataUrl, attempts, targetChars) {
+  let best = '';
+  for (const [dim, quality] of attempts) {
+    const small = await shrinkDataUrl(dataUrl, dim, quality);
+    if (small && (!best || small.length < best.length)) best = small;
+    if (best && best.length <= targetChars) break;
+  }
+  return best;
+}
+async function optimizeImportedImages(state) {
+  const report = { compressed: 0, failures: [], before: 0, after: 0 };
+  const jobs = [];
+  (state.members || []).forEach((m) => {
+    if (m.photo) jobs.push({ obj: m, key: 'photo', label: 'la photo de ' + m.name,
+      attempts: [[512, 0.72], [384, 0.62], [256, 0.55]], target: 70000, threshold: 45000 });
+    if (m.banner) jobs.push({ obj: m, key: 'banner', label: 'la bannière de ' + m.name,
+      attempts: [[900, 0.72], [720, 0.62], [540, 0.55]], target: 160000, threshold: 120000 });
+  });
+  (state.places || []).forEach((pl) => {
+    if (pl.image) jobs.push({ obj: pl, key: 'image', label: 'l’image du lieu ' + pl.name,
+      attempts: [[900, 0.72], [720, 0.62]], target: 160000, threshold: 120000 });
+  });
+  (state.people || []).forEach((pe) => {
+    if (pe.photo) jobs.push({ obj: pe, key: 'photo', label: 'la photo de ' + pe.name,
+      attempts: [[512, 0.72], [384, 0.62]], target: 70000, threshold: 45000 });
+  });
+  for (const job of jobs) {
+    const value = String(job.obj[job.key] || '');
+    if (!/^data:image\//i.test(value)) continue; // URL externe : inchangée
+    report.before += value.length;
+    if (value.length <= job.threshold) { report.after += value.length; continue; }
+    const small = await shrinkImportedImage(value, job.attempts, job.target);
+    if (small && small.length < value.length) {
+      job.obj[job.key] = small;
+      report.compressed++;
+      report.after += small.length;
+    } else {
+      report.after += value.length;
+      if (value.length > 650000) {
+        report.failures.push('Image très lourde gardée telle quelle (compression ' +
+          'impossible sur cet appareil) : ' + job.label + '.');
+      }
+    }
+  }
+  return report;
+}
+/* Garde-fou synchro (limite base 8 Mio, refus app à 7,5 Mio) : si l'état
+   fusionné approche la limite, réduire encore les plus grosses photos
+   d'alters plutôt que de laisser la synchronisation échouer. */
+async function guardStateSizeAfterImport() {
+  const limit = 7.2 * 1024 * 1024;
+  let reduced = 0;
+  if (stateSize() <= limit) return reduced;
+  const candidates = [];
+  S.members.forEach((m) => {
+    if (m.photo && /^data:image\//i.test(m.photo)) candidates.push({ obj: m, key: 'photo' });
+    if (m.banner && /^data:image\//i.test(m.banner)) candidates.push({ obj: m, key: 'banner' });
+  });
+  candidates.sort((a, b) => String(b.obj[b.key]).length - String(a.obj[a.key]).length);
+  for (const c of candidates) {
+    if (stateSize() <= limit) break;
+    const current = String(c.obj[c.key]);
+    if (current.length <= 30000) continue;
+    const small = await shrinkImportedImage(current, [[256, 0.55], [192, 0.5]], 30000);
+    if (small && small.length < current.length) { c.obj[c.key] = small; reduced++; }
+  }
+  return reduced;
+}
+async function applyImport(parsed, mode) {
   try {
+    toast('Import en cours : compression des images…');
     const incoming = normalizeState(parsed.state || {});
-    S = normalizeState(IdentissImport.mergeImport(clone(S), incoming, mode));
+    const imageReport = await optimizeImportedImages(incoming);
+    const mergeReport = {};
+    S = normalizeState(IdentissImport.mergeImport(clone(S), incoming, mode, mergeReport));
+    const reducedMore = await guardStateSizeAfterImport();
     touch();
     applyAppearance();
     go('accueil');
-    toast(mode === 'merge'
-      ? 'Import fusionné sans doublons. Bienvenue à tes données !'
-      : 'Import terminé : données remplacées.');
+    const lines = [];
+    if (mode === 'merge') {
+      lines.push('Import fusionné sans doublons.');
+      if (mergeReport.altersAjoutes) lines.push(mergeReport.altersAjoutes + ' alter(s) ajouté(s).');
+      if (mergeReport.photosAjoutees) lines.push('📷 ' + mergeReport.photosAjoutees + ' photo(s) importée(s) avec les nouveaux alters.');
+      if (mergeReport.photosCompletees) lines.push('📷 ' + mergeReport.photosCompletees + ' fiche(s) déjà présente(s) complétée(s) avec leur photo manquante.');
+      if (mergeReport.bannieresAjoutees) lines.push('🖼️ ' + mergeReport.bannieresAjoutees + ' bannière(s) importée(s).');
+      if (mergeReport.bannieresCompletees) lines.push('🖼️ ' + mergeReport.bannieresCompletees + ' bannière(s) manquante(s) complétée(s).');
+      if (!mergeReport.photosAjoutees && !mergeReport.photosCompletees) {
+        lines.push('Aucune nouvelle photo d’alter dans ce fichier (ou fiches déjà pourvues).');
+      }
+    } else {
+      lines.push('Import terminé : données remplacées.');
+      lines.push('📷 ' + (mergeReport.photosAjoutees || 0) + ' photo(s) et ' +
+        (mergeReport.bannieresAjoutees || 0) + ' bannière(s) importées.');
+    }
+    if (imageReport.compressed) {
+      lines.push(imageReport.compressed + ' image(s) compressée(s) pour garder ' +
+        'la synchronisation légère.');
+    }
+    if (reducedMore) {
+      lines.push(reducedMore + ' image(s) réduite(s) davantage : tes données ' +
+        'approchaient la limite de synchronisation.');
+    }
+    if (stateSize() > 7.5 * 1024 * 1024) {
+      lines.push('⚠️ Tes données restent très lourdes pour la synchronisation : ' +
+        'exporte une sauvegarde dans Plus > Export et import.');
+    }
+    imageReport.failures.forEach((f) => lines.push('⚠️ ' + f));
+    openModal('Import terminé 🌸',
+      lines.map((l) => '<p>' + esc(l) + '</p>').join('') +
+      '<button class="btn btn-primary btn-big" id="import-report-ok">Voir mes alters</button>',
+      (root) => {
+        $('#import-report-ok', root).onclick = () => { closeModal(); go('alters'); };
+      });
   } catch (e) {
     toast(e.message || 'Import impossible pour l’instant.');
   }
