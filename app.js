@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -2201,14 +2201,25 @@ function viewAmis() {
         : '<p class="muted">Aucune invitation en attente.</p>') +
       '<h3>Amis qui peuvent regarder ton système</h3>' +
       (amis.access.length
-        ? '<div class="list">' + amis.access.map((a) => {
-            const p = amis.profiles[a.friend_id] || {};
-            return '<article class="card soft"><div class="row"><div class="grow"><strong>' +
-              esc(p.display_name || 'Un proche') + '</strong><br><span class="muted">Depuis le ' +
-              esc(fmtDate(a.created_at)) + '</span></div>' +
-              '<button class="btn btn-danger btn-small" data-amis-remove="' + esc(a.friend_id) +
-              '">Retirer l’accès</button></div></article>';
-          }).join('') + '</div>'
+        ? [['🌸 Amis systèmes', true], ['🤝 Amis non-systèmes', false],
+           ['❔ Pas encore dit s’ils sont un système', null]].map(([label, kind]) => {
+            const group = amis.access.filter((a) => {
+              const p = amis.profiles[a.friend_id] || {};
+              return (p.is_system === true || p.is_system === false ? p.is_system : null) === kind;
+            });
+            if (!group.length) return '';
+            return '<h4>' + label + ' (' + group.length + ')</h4><div class="list">' +
+              group.map((a) => {
+                const p = amis.profiles[a.friend_id] || {};
+                return '<article class="card soft"><div class="row"><div class="grow"><strong>' +
+                  esc(p.display_name || 'Un proche') + '</strong> <span class="chip">' +
+                  (kind === true ? '🌸 Système' : kind === false ? '🤝 Non-système' : '❔ Pas encore dit') +
+                  '</span><br><span class="muted">Depuis le ' +
+                  esc(fmtDate(a.created_at)) + '</span></div>' +
+                  '<button class="btn btn-danger btn-small" data-amis-remove="' + esc(a.friend_id) +
+                  '">Retirer l’accès</button></div></article>';
+              }).join('') + '</div>';
+          }).join('')
         : '<p class="muted">Personne pour l’instant. Crée une invitation pour ajouter un proche.</p>') +
       '</section>';
   } else if (isSys === false) {
