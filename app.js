@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v6';
+const APP_VERSION = 'v7';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -640,7 +640,7 @@ function avatarHtml(member, size) {
   if (!member) return '<span class="avatar avatar-fallback" style="width:' + s + 'px;height:' + s + 'px;background:#94a3b8">?</span>';
   if (member.photo) return '<img class="avatar" style="width:' + s + 'px;height:' + s + 'px" src="' + esc(member.photo) + '" alt="">';
   const bg = member.color || '#db2777';
-  const label = member.symbol || (member.name || '?').slice(0, 1).toUpperCase();
+  const label = (member.name || '?').slice(0, 1).toUpperCase();
   return '<span class="avatar avatar-fallback" style="width:' + s + 'px;height:' + s + 'px;background:' + esc(bg) + '">' + esc(label) + '</span>';
 }
 function currentFront() {
@@ -1475,7 +1475,6 @@ function editMember(member) {
     { key: 'role', label: 'Rôle', value: m.role || '', hint: 'Protecteur, hôte, petit, gardien…' },
     { key: 'age', label: 'Âge (facultatif)', value: m.age || '', hint: 'Âge ou tranche d’âge, comme tu veux' },
     { key: 'color', label: 'Couleur', type: 'color', value: m.color || '#db2777' },
-    { key: 'symbol', label: 'Symbole kawaii', value: m.symbol || '', hint: '🌸 ⭐ 🦊 🌙…' },
     { key: 'photo', label: 'Photo de profil', type: 'image', value: m.photo || '' },
     { key: 'banner', label: 'Bannière', type: 'image', value: m.banner || '' },
     { key: 'about', label: 'À propos', type: 'textarea', value: m.about || '' },
