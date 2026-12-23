@@ -318,3 +318,4 @@ html[data-theme="noel"] .gallery-card{border-color:#86efac}
 .notif-item.unread{border-color:var(--accent);background:var(--card2)}
 .notif-item .notif-dot{flex:0 0 auto;width:12px;height:12px;border-radius:50%;background:#dc2626;margin-top:.45rem}
 .notif-item.read{opacity:.82}
+.friend-code{font-size:clamp(1.7rem,8vw,2.5rem);font-weight:900;letter-spacing:.12em;text-align:center;margin:.8rem 0;word-break:break-all}
