@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v8';
+const APP_VERSION = 'v9';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
