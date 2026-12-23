@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v15';
+const APP_VERSION = 'v16';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -847,17 +847,25 @@ function fieldHtml(f) {
     return '<label class="check"><input type="checkbox" id="' + id + '" data-key="' + f.key + '"' +
       (f.value ? ' checked' : '') + '> <span>' + esc(f.label) + '</span></label>';
   } else if (f.type === 'image') {
-    // Pas de <label> englobant : toucher l'aperçu ou la case « Retirer »
-    // ne doit pas rouvrir le sélecteur. Deux chemins explicites, même
-    // aperçu et même enregistrement : la galerie photos de l'appareil
-    // (accept image, sans capture forcée) ou ses fichiers.
+    // Deux chemins réellement différenciés, même aperçu et même
+    // enregistrement. « Mes photos » : activation native par <label for>
+    // (le geste que les navigateurs mobiles reconnaissent le mieux) et
+    // accept limité aux types d'images de la photothèque, pour router
+    // vers Photos (iPhone/iPad) ou Galerie (Samsung/Android) plutôt que
+    // vers l'explorateur de fichiers général. « Mes fichiers » :
+    // accept="image/*" générique. Aucun attribut capture : on veut la
+    // galerie existante, pas l'appareil photo. Les inputs ne sont pas en
+    // display:none mais masqués visuellement de façon accessible.
+    // Honnêteté : le système garde le dernier mot sur son sélecteur,
+    // d'où l'aide affichée sous les boutons.
     return '<div class="field"><span>' + esc(f.label) + (f.required ? ' *' : '') + '</span>' +
       '<div class="file-actions">' +
-      '<button type="button" class="btn btn-primary" data-file-btn="photos:' + f.key + '">📷 Choisir dans mes photos</button>' +
-      '<button type="button" class="btn btn-ghost" data-file-btn="fichiers:' + f.key + '">📁 Choisir dans mes fichiers</button>' +
+      '<label class="btn btn-primary file-btn" for="' + id + '-photos" tabindex="0" role="button" data-file-btn="photos:' + f.key + '">📷 Choisir dans mes photos</label>' +
+      '<label class="btn btn-ghost file-btn" for="' + id + '-fichiers" tabindex="0" role="button" data-file-btn="fichiers:' + f.key + '">📁 Choisir dans mes fichiers</label>' +
       '</div>' +
+      '<span class="small muted">Si ton appareil ouvre quand même Mes fichiers, touche « Images » ou « Galerie » dans son menu.</span>' +
       '<input type="file" class="file-input-hidden" id="' + id + '-photos" data-file-key="' + f.key +
-      '" data-file-source="photos" accept="image/*" aria-label="' + esc(f.label) + ' — choisir dans mes photos">' +
+      '" data-file-source="photos" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/gif,.heic,.heif" aria-label="' + esc(f.label) + ' — choisir dans mes photos">' +
       '<input type="file" class="file-input-hidden" id="' + id + '-fichiers" data-file-key="' + f.key +
       '" data-file-source="fichiers" accept="image/*" aria-label="' + esc(f.label) + ' — choisir dans mes fichiers">' +
       '<img class="banner" data-preview="' + f.key + '" style="height:auto;max-height:260px;margin-top:.5rem" alt="Aperçu de l’image choisie" hidden>' +
@@ -891,7 +899,7 @@ function fieldHtml(f) {
   return '<label class="field" for="' + id + '"><span>' + esc(f.label) + (f.required ? ' *' : '') + '</span>' + control +
     (f.help ? '<span class="small muted">' + esc(f.help) + '</span>' : '') + '</label>';
 }
-async function compressImage(file) {
+async function compressImage(file, maxDim, quality) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => {
@@ -900,17 +908,28 @@ async function compressImage(file) {
       i.onerror = reject;
       i.src = url;
     });
-    const max = 900;
+    const max = maxDim || 900;
     const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    let data = canvas.toDataURL('image/jpeg', 0.78);
+    let data = canvas.toDataURL('image/jpeg', quality || 0.78);
     if (data.length > 420000) data = canvas.toDataURL('image/jpeg', 0.58);
-    if (data.length > 650000) throw new Error('Cette image reste trop lourde après compression. Essaie une image plus petite.');
+    if (data.length > 650000 && !maxDim) throw new Error('Cette image reste trop lourde après compression. Essaie une image plus petite.');
     return data;
   } finally { URL.revokeObjectURL(url); }
+}
+/* Copie réduite d'une image déjà stockée (data URL), pour l'instantané
+   amis : les dessins y partent en petit format, l'original gardé dans
+   la galerie ne change pas. Retourne '' si la réduction échoue. */
+async function shrinkDataUrl(dataUrl, maxDim, quality) {
+  try {
+    if (!/^data:image\//i.test(String(dataUrl || ''))) return '';
+    const blob = dataUrlToBlob(dataUrl);
+    const small = await compressImage(blob, maxDim || 480, quality || 0.62);
+    return small.length < String(dataUrl).length ? small : '';
+  } catch (e) { return ''; }
 }
 function openForm(title, fields, onSave, saveLabel) {
   const chosenFiles = {};
@@ -932,10 +951,19 @@ function openForm(title, fields, onSave, saveLabel) {
           inputs.forEach((input) => {
             const btn = root.querySelector(
               '[data-file-btn="' + input.dataset.fileSource + ':' + f.key + '"]');
-            if (btn) btn.addEventListener('click', () => {
-              markFilePickerOpened();
-              input.click();
-            });
+            if (btn) {
+              // Le <label for> active nativement l'input : on marque
+              // seulement l'ouverture (suspension du verrouillage),
+              // sans input.click() qui ouvrirait le sélecteur deux fois.
+              btn.addEventListener('click', () => { markFilePickerOpened(); });
+              btn.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  markFilePickerOpened();
+                  input.click();
+                }
+              });
+            }
             input.addEventListener('change', () => {
               const file = input.files && input.files[0];
               if (!file) return; // annulation : on garde l'aperçu précédent
@@ -1428,23 +1456,23 @@ function viewHome() {
 
   if (S.settings.isSystem === null) {
     html += '<section class="card"><h2>🌸 Es-tu un système ?</h2>' +
-      '<p>Si tu es un système, tu notes tes alters, ton front et ton inner world, et tu peux inviter des proches à les regarder. ' +
+      '<p>Si tu es un système, tu notes tes alters, ton front, ton inner world et ta galerie, et tu peux inviter des proches à les regarder. ' +
       'Si tu n’es pas un système, tu peux regarder les systèmes des personnes qui t’invitent. ' +
       'Tu pourras changer d’avis dans Plus &gt; Paramètres, sans rien perdre.</p>' +
       '<div class="actions"><button class="btn btn-primary" id="home-is-system">Je suis un système</button>' +
       '<button class="btn btn-green" id="home-not-system">Je ne suis pas un système</button></div></section>';
   } else if (S.settings.isSystem === false) {
     html += '<section class="card"><h2>🤝 Amis</h2>' +
-      '<p>Tu regardes les systèmes de tes proches : leur front, leurs alters et leur inner world, en lecture seule.</p>' +
+      '<p>Tu regardes les systèmes de tes proches : leur front, leurs alters, leur inner world et leur galerie, en lecture seule.</p>' +
       '<button class="btn btn-primary btn-big" id="home-amis">Voir les systèmes de mes amis</button></section>';
   } else {
     html += '<section class="card"><h2>🤝 Amis</h2>' +
-      '<p>Invite un proche avec un code ou un lien : il pourra regarder ton front, tes alters et ton inner world, sans rien modifier.</p>' +
+      '<p>Invite un proche avec un code ou un lien : il pourra regarder ton front, tes alters, ton inner world et les dessins de ta galerie que tu montres, sans rien modifier.</p>' +
       '<button class="btn btn-primary btn-big" id="home-amis">Ouvrir Amis</button></section>';
   }
   if (pendingFriendCode) {
     html += '<section class="card"><h2>💌 Invitation reçue</h2>' +
-      '<p>Un système t’invite à regarder son front, ses alters et son inner world.</p>' +
+      '<p>Un système t’invite à regarder son front, ses alters, son inner world et sa galerie.</p>' +
       '<button class="btn btn-green btn-big" id="home-ami-accept">Voir l’invitation dans Amis</button></section>';
   }
 
@@ -2097,7 +2125,7 @@ function setIsSystem(value) {
   touch();
   render();
   toast(value
-    ? 'Noté : tu es un système. Tes amis invités pourront regarder ton front, tes alters et ton inner.'
+    ? 'Noté : tu es un système. Tes amis invités pourront regarder ton front, tes alters, ton inner et ta galerie.'
     : 'Noté : tu n’es pas un système. Tu peux regarder les systèmes de tes amis dans l’onglet Amis.');
   scheduleSnapshotPublish(true);
 }
@@ -2116,19 +2144,41 @@ function sharedSnapshotData() {
     x: p.x == null ? 50 : p.x, y: p.y == null ? 50 : p.y,
     residentIds: Array.isArray(p.residentIds) ? p.residentIds : []
   }));
+  // Galerie : seuls les dessins visibles par les amis (case cochée par
+  // défaut ; les anciens dessins sans le champ sont visibles, c'est la
+  // demande de Ginette, elle peut en cacher un par un). Image en copie
+  // réduite quand elle existe, pour ménager la limite de l'instantané.
+  const gallery = (S.gallery || [])
+    .filter((g) => g && g.image && g.visibleToFriends !== false)
+    .slice()
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .map((g) => ({
+      id: g.id, image: g.sharedImage || g.image, title: g.title || '',
+      description: g.description || '', authorId: g.authorId || null,
+      authorName: galleryAuthor(g).name, createdAt: g.createdAt || ''
+    }));
   let data = {
     systemName: S.systemName || '',
     front: front ? {
       start: front.start, comment: front.comment || '',
       entries: (front.entries || []).map((e) => ({ memberId: e.memberId, presence: e.presence }))
     } : null,
-    alters, places, updatedAt: nowISO(), trimmed: false
+    alters, places, gallery, galleryTotal: gallery.length,
+    updatedAt: nowISO(), trimmed: false
   };
   const limit = 5.4 * 1024 * 1024;
   const size = () => JSON.stringify(data).length;
+  // Garde-fou taille : la publication ne doit jamais casser. On allège
+  // d'abord les bannières, puis on retire les dessins les plus anciens
+  // (les récents restent), puis images de lieux et photos d'alters.
+  // Front, alters et inner restent toujours présents.
   if (size() > limit) {
     data.trimmed = true;
     data.alters.forEach((a) => { a.banner = ''; });
+  }
+  while (size() > limit && data.gallery.length) {
+    data.trimmed = true;
+    data.gallery.pop(); // le plus ancien d'abord
   }
   if (size() > limit) data.places.forEach((p) => { p.image = ''; });
   if (size() > limit) data.alters.forEach((a) => { a.photo = ''; });
@@ -2151,6 +2201,20 @@ function scheduleSnapshotPublish(force) {
   clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(() => { publishSnapshot(!!force).catch(() => {}); }, force ? 300 : 1600);
 }
+/* Prépare les copies réduites des dessins visibles par les amis qui
+   n'en ont pas encore (dessins d'avant la v16) : l'instantané part
+   ainsi en petit format sans toucher aux images de la galerie. */
+async function ensureGallerySharedImages() {
+  let changed = false;
+  for (const g of (S.gallery || [])) {
+    if (!g || !g.image || g.visibleToFriends === false || g.sharedImage) continue;
+    if (!/^data:image\//i.test(String(g.image))) continue;
+    if (String(g.image).length < 120000) continue; // déjà légère
+    const small = await shrinkDataUrl(g.image, 480, 0.62);
+    if (small) { g.sharedImage = small; changed = true; }
+  }
+  if (changed) { dirty = true; persistCache(); updateSyncBadge(); scheduleSync(); }
+}
 async function publishSnapshot(force) {
   if (demoMode || !userId() || !navigator.onLine) return false;
   try {
@@ -2162,6 +2226,7 @@ async function publishSnapshot(force) {
       }
       return true;
     }
+    await ensureGallerySharedImages();
     const data = sharedSnapshotData();
     amis.trimmed = !!data.trimmed;
     const hashSource = JSON.stringify(Object.assign({}, data, { updatedAt: '' }));
@@ -2275,6 +2340,30 @@ function openSharedPlace(data, id) {
           '</strong></div></div>').join('') + '</div>'
       : '<p class="muted">Personne pour l’instant.</p>'));
 }
+function sharedGalleryAuthor(data, item) {
+  return sharedAlterById(data, item.authorId) ||
+    { name: item.authorName || 'Alter inconnu', color: '#94a3b8' };
+}
+function openSharedGalleryItem(data, id) {
+  const item = (data.gallery || []).find((g) => g.id === id);
+  if (!item) return;
+  const author = sharedGalleryAuthor(data, item);
+  const member = sharedAlterById(data, item.authorId);
+  // Lecture seule : ni modification, ni suppression, ni téléchargement.
+  openModal(item.title || 'Dessin du système',
+    '<img class="gallery-big" src="' + esc(item.image) + '" alt="' +
+    esc(item.title ? 'Dessin « ' + item.title + ' » par ' + author.name
+      : 'Dessin par ' + author.name) + '">' +
+    (item.title ? '<h3 style="margin-bottom:.2rem">' + esc(item.title) + '</h3>' : '') +
+    (item.description
+      ? '<p>' + esc(item.description).replace(/\n/g, '<br>') + '</p>' : '') +
+    '<div class="row" style="margin:.6rem 0">' + avatarHtml(member || author, 44) +
+    '<div class="grow">par <strong>' + esc(author.name) + '</strong>' +
+    (item.createdAt
+      ? '<br><span class="small muted">Ajouté le ' +
+        esc(fmtDate(item.createdAt, { day: 'numeric', month: 'long', year: 'numeric' })) +
+        '</span>' : '') + '</div></div>');
+}
 function viewSharedSystem(ownerId) {
   const row = amis.snapshots[ownerId];
   const profile = amis.profiles[ownerId] || {};
@@ -2297,7 +2386,7 @@ function viewSharedSystem(ownerId) {
   const alters = (data.alters || []).slice()
     .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   let html = '<button class="btn btn-ghost btn-small" id="amis-back">← Amis</button>' +
-    pageTitle(title, 'Lecture seule : front, alters et inner world. Mis à jour le ' + fmtDate(row.updated_at) + '.');
+    pageTitle(title, 'Lecture seule : front, alters, inner world et galerie. Mis à jour le ' + fmtDate(row.updated_at) + '.');
   html += '<section class="front-bubble"><p class="muted" style="margin:0">En ce moment</p>' +
     sharedFrontHtml(data) + '</section>';
   html += '<section class="card"><h2>🌸 Alters (' + alters.length + ')</h2>' +
@@ -2331,6 +2420,29 @@ function viewSharedSystem(ownerId) {
             '<button class="btn btn-ghost btn-small" data-shared-place="' + esc(p.id) + '">Ouvrir le lieu</button></article>';
         }).join('') + '</div>'
       : '<p class="muted">Aucun lieu dans l’inner pour l’instant.</p>') + '</section>';
+  const sharedGallery = Array.isArray(data.gallery) ? data.gallery : [];
+  html += '<section class="card"><h2>🖼️ Galerie (' + sharedGallery.length + ')</h2>' +
+    (sharedGallery.length
+      ? '<div class="gallery-grid">' + sharedGallery.map((g) => {
+          const author = sharedGalleryAuthor(data, g);
+          const member = sharedAlterById(data, g.authorId);
+          return '<article class="gallery-card">' +
+            '<button type="button" class="gallery-open" data-shared-gallery="' + esc(g.id) +
+            '" aria-label="Ouvrir en grand : ' +
+            esc(g.title ? 'Dessin « ' + g.title + ' » par ' + author.name
+              : 'Dessin par ' + author.name) + '">' +
+            '<img src="' + esc(g.image) + '" alt="' +
+            esc(g.title ? 'Dessin « ' + g.title + ' » par ' + author.name
+              : 'Dessin par ' + author.name) + '" loading="lazy"></button>' +
+            '<div class="gallery-caption">' +
+            (g.title ? '<strong>' + esc(g.title) + '</strong><br>' : '') +
+            '<span class="gallery-author">' + avatarHtml(member || author, 30) +
+            '<span>par <strong>' + esc(author.name) + '</strong></span></span></div></article>';
+        }).join('') + '</div>' +
+        (data.galleryTotal && data.galleryTotal > sharedGallery.length
+          ? '<p class="muted small">Seuls les dessins les plus récents sont montrés ici, les images étant lourdes à partager.</p>'
+          : '')
+      : '<p class="muted">Aucun dessin partagé pour l’instant.</p>') + '</section>';
   html += '<button class="btn btn-danger btn-big" id="amis-leave">Quitter ce système</button>';
   $('#screen').innerHTML = html;
   $('#amis-back').onclick = () => go('amis');
@@ -2346,9 +2458,12 @@ function viewSharedSystem(ownerId) {
   $$('[data-shared-place]').forEach((b) => {
     b.onclick = () => openSharedPlace(data, b.dataset.sharedPlace);
   });
+  $$('[data-shared-gallery]').forEach((b) => {
+    b.onclick = () => openSharedGalleryItem(data, b.dataset.sharedGallery);
+  });
   $('#amis-leave').onclick = () => {
     confirmModal('Quitter ce système ?',
-      'Tu ne pourras plus regarder son front, ses alters ni son inner world, sauf si on t’invite à nouveau.',
+      'Tu ne pourras plus regarder son front, ses alters, son inner world ni sa galerie, sauf si on t’invite à nouveau.',
       'Oui, quitter', async () => {
         try {
           await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
@@ -2365,7 +2480,7 @@ function viewAmis() {
   if (route.view === 'shared' && route.id) return viewSharedSystem(route.id);
   const isSys = S.settings.isSystem;
   let html = pageTitle('Amis',
-    'Les proches que tu invites peuvent regarder ton front, tes alters et ton inner world, en lecture seule. ' +
+    'Les proches que tu invites peuvent regarder ton front, tes alters, ton inner world et les dessins de ta galerie que tu montres, en lecture seule. ' +
     'Et toi, tu peux regarder les systèmes des personnes qui t’invitent.');
   if (demoMode) {
     html += '<section class="card"><h2>🧪 Mode démo local</h2>' +
@@ -2385,7 +2500,7 @@ function viewAmis() {
 
   if (pendingFriendCode) {
     html += '<section class="card"><h2>💌 Invitation reçue</h2>' +
-      '<p>Un système t’invite à regarder son front, ses alters et son inner world.</p>' +
+      '<p>Un système t’invite à regarder son front, ses alters, son inner world et sa galerie.</p>' +
       '<div class="actions"><button class="btn btn-green" id="amis-accept-pending">Accepter l’invitation</button>' +
       '<button class="btn btn-ghost" id="amis-dismiss-pending">Pas maintenant</button></div></section>';
   }
@@ -2399,7 +2514,7 @@ function viewAmis() {
 
   if (isSys === null) {
     html += '<section class="card"><h2>🌸 Es-tu un système ?</h2>' +
-      '<p>Dis-le ici ou sur l’accueil : si tu es un système, tu pourras inviter des proches à regarder ton front, tes alters et ton inner.</p>' +
+      '<p>Dis-le ici ou sur l’accueil : si tu es un système, tu pourras inviter des proches à regarder ton front, tes alters, ton inner et ta galerie.</p>' +
       '<div class="actions"><button class="btn btn-primary" id="amis-is-system">Je suis un système</button>' +
       '<button class="btn btn-green" id="amis-not-system">Je ne suis pas un système</button></div></section>';
   }
@@ -2411,7 +2526,7 @@ function viewAmis() {
     html += '<section class="card"><h2>Inviter un proche</h2>' +
       '<p>Crée une invitation, puis envoie le <strong>code</strong> ou le <strong>lien</strong> à ton proche. ' +
       'Chaque invitation vaut 7 jours, sert une fois, et tu peux l’annuler. ' +
-      'Ton proche verra ton front, tes alters et ton inner world — jamais ton journal, ton chat ni ton bloc-notes.</p>' +
+      'Ton proche verra ton front, tes alters, ton inner world et les dessins de ta galerie que tu montres — jamais ton journal, ton chat ni ton bloc-notes.</p>' +
       '<button class="btn btn-primary btn-big" id="amis-invite-new">Créer une invitation</button>' +
       '<button class="btn btn-ghost btn-big" id="amis-publish">Mettre à jour ce que voient mes amis</button>' +
       (amis.trimmed
@@ -2584,7 +2699,7 @@ function viewAmis() {
   $$('[data-amis-remove]').forEach((b) => {
     b.onclick = () => {
       confirmModal('Retirer cet accès ?',
-        'Ce proche ne pourra plus regarder ton front, tes alters ni ton inner world.',
+        'Ce proche ne pourra plus regarder ton front, tes alters, ton inner world ni ta galerie.',
         'Oui, retirer', async () => {
           try {
             await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
@@ -2604,7 +2719,7 @@ function viewAmis() {
     b.onclick = () => {
       const ownerId = b.dataset.amisLeave;
       confirmModal('Quitter ce système ?',
-        'Tu ne pourras plus regarder son front, ses alters ni son inner world, sauf si on t’invite à nouveau.',
+        'Tu ne pourras plus regarder son front, ses alters, son inner world ni sa galerie, sauf si on t’invite à nouveau.',
         'Oui, quitter', async () => {
           try {
             await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
@@ -2704,6 +2819,9 @@ async function downloadGalleryItem(item) {
     markFilePickerReturned();
   }
 }
+function galleryVisibleToFriends(item) {
+  return !!item && item.visibleToFriends !== false;
+}
 function openGalleryItem(id) {
   const item = S.gallery.find((g) => g.id === id);
   if (!item) return;
@@ -2712,16 +2830,23 @@ function openGalleryItem(id) {
   openModal(item.title || 'Dessin du système',
     '<img class="gallery-big" src="' + esc(item.image) + '" alt="' + esc(galleryAlt(item)) + '">' +
     (item.title ? '<h3 style="margin-bottom:.2rem">' + esc(item.title) + '</h3>' : '') +
+    (item.description
+      ? '<p>' + esc(item.description).replace(/\n/g, '<br>') + '</p>' : '') +
     '<div class="row" style="margin:.6rem 0">' + avatarHtml(member || author, 44) +
     '<div class="grow">par <strong>' + esc(author.name) + '</strong>' +
-    '<br><span class="small muted">Ajouté le ' + esc(fmtDate(item.createdAt, { day: 'numeric', month: 'long', year: 'numeric' })) + '</span></div></div>' +
+    '<br><span class="small muted">Ajouté le ' + esc(fmtDate(item.createdAt, { day: 'numeric', month: 'long', year: 'numeric' })) + '</span>' +
+    '<br><span class="small muted">' + (galleryVisibleToFriends(item)
+      ? '👀 Visible par tes amis invités'
+      : '🔒 Caché à tes amis invités') + '</span></div></div>' +
     '<div class="actions">' +
     '<button class="btn btn-primary btn-big" id="gallery-download">⬇️ Télécharger ce dessin</button>' +
     '<span class="small muted">Enregistre une copie du dessin sur cet appareil, pour le garder même si tu perds l’original.</span>' +
+    '<button class="btn btn-ghost" id="gallery-edit">✏️ Modifier ce dessin</button>' +
     (member ? '<button class="btn btn-ghost" id="gallery-author">Ouvrir la fiche de ' + esc(member.name) + '</button>' : '') +
     '<button class="btn btn-danger" id="gallery-delete">Supprimer ce dessin</button></div>',
     (root) => {
       $('#gallery-download', root).onclick = () => downloadGalleryItem(item);
+      $('#gallery-edit', root).onclick = () => editGalleryDrawing(item.id);
       const authorBtn = $('#gallery-author', root);
       if (authorBtn) authorBtn.onclick = () => { closeModal(); go('alters', 'member', member.id); };
       $('#gallery-delete', root).onclick = () => {
@@ -2734,6 +2859,40 @@ function openGalleryItem(id) {
           });
       };
     });
+}
+function editGalleryDrawing(id) {
+  const item = S.gallery.find((g) => g.id === id);
+  if (!item) return;
+  const author = galleryAuthor(item);
+  const options = memberOptions(false);
+  if (!options.some((o) => o.value === item.authorId)) {
+    options.unshift({ value: item.authorId || '', label: author.name + ' (actuel)' });
+  }
+  openForm('Modifier ce dessin', [
+    { key: 'authorId', label: 'Qui a fait ce dessin ?', type: 'select', member: true,
+      options, value: item.authorId || '' },
+    { key: 'title', label: 'Titre (facultatif)', value: item.title || '',
+      hint: 'Le titre du dessin…' },
+    { key: 'description', label: 'Description (facultative)', type: 'textarea',
+      value: item.description || '', hint: 'Ce que ce dessin raconte…' },
+    { key: 'visibleToFriends', label: '👀 Visible par mes amis invités',
+      type: 'checkbox', value: galleryVisibleToFriends(item) }
+  ], (v) => {
+    const fresh = S.gallery.find((g) => g.id === id);
+    if (!fresh) return;
+    const newAuthor = memberById(v.authorId);
+    if (newAuthor) { fresh.authorId = newAuthor.id; fresh.authorName = newAuthor.name; }
+    fresh.title = v.title;
+    fresh.description = v.description;
+    fresh.visibleToFriends = v.visibleToFriends !== false;
+    fresh.updatedAt = nowISO();
+    touch(); render();
+    toast(fresh.visibleToFriends
+      ? 'Dessin modifié. Tes amis invités peuvent le voir.'
+      : 'Dessin modifié. Il est caché à tes amis invités.');
+    scheduleSnapshotPublish(true);
+    openGalleryItem(fresh.id);
+  }, 'Enregistrer');
 }
 function addGalleryDrawing() {
   const options = memberOptions(false);
@@ -2755,29 +2914,40 @@ function addGalleryDrawing() {
     { key: 'image', label: '🖼️ Le dessin', type: 'image', required: true },
     { key: 'authorId', label: 'Qui a fait ce dessin ?', type: 'select', member: true,
       options, value: defaultAuthor },
-    { key: 'title', label: 'Titre (facultatif)', value: '', hint: 'Le titre du dessin…' }
-  ], (v) => {
+    { key: 'title', label: 'Titre (facultatif)', value: '', hint: 'Le titre du dessin…' },
+    { key: 'description', label: 'Description (facultative)', type: 'textarea',
+      value: '', hint: 'Ce que ce dessin raconte…' },
+    { key: 'visibleToFriends', label: '👀 Visible par mes amis invités',
+      type: 'checkbox', value: true }
+  ], async (v) => {
     const author = memberById(v.authorId);
     if (!author) { toast('Choisis l’alter qui a fait ce dessin.'); return; }
     if (stateSize() + String(v.image || '').length > 7400000) {
       toast('La galerie est presque pleine : exporte une sauvegarde, puis supprime quelques dessins avant d’en ajouter.');
       return;
     }
-    S.gallery.unshift({
+    const item = {
       id: uid(), image: v.image, title: v.title,
+      description: v.description || '',
+      visibleToFriends: v.visibleToFriends !== false,
       authorId: author.id, authorName: author.name, createdAt: nowISO()
-    });
+    };
+    // Copie réduite pour l'instantané amis, préparée tout de suite.
+    const small = await shrinkDataUrl(v.image, 480, 0.62);
+    if (small) item.sharedImage = small;
+    S.gallery.unshift(item);
     touch(); render(); toast('Dessin ajouté à la galerie, signé ' + author.name + '.');
+    scheduleSnapshotPublish(true);
   }, 'Ajouter à la galerie');
 }
 function viewGallery() {
   const items = S.gallery.slice()
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-    .filter((g) => matchesSearch([g.title, galleryAuthor(g).name, g.authorName].join(' ')));
+    .filter((g) => matchesSearch([g.title, g.description, galleryAuthor(g).name, g.authorName].join(' ')));
   let html = pageTitle('🖼️ Galerie du système',
-      'Les dessins des alters, avec le nom de qui les a faits en dessous.') +
+      'Les dessins des alters, avec le nom de qui les a faits en dessous. Tes amis invités voient ceux que tu leur montres.') +
     '<button class="btn btn-primary btn-big" id="gallery-new">+ Ajouter un dessin</button>' +
-    searchBar('Rechercher un titre ou un alter…');
+    searchBar('Rechercher un titre, une description ou un alter…');
   if (!S.gallery.length) {
     html += emptyHtml('🖼️', 'La galerie est encore vide',
       'Ajoute le premier dessin : choisis une image depuis ton téléphone, dis quel alter l’a fait, ' +
@@ -2796,7 +2966,10 @@ function viewGallery() {
         '<div class="gallery-caption">' +
         (g.title ? '<strong>' + esc(g.title) + '</strong><br>' : '') +
         '<span class="gallery-author">' + avatarHtml(member || author, 30) +
-        '<span>par <strong>' + esc(author.name) + '</strong></span></span></div></article>';
+        '<span>par <strong>' + esc(author.name) + '</strong></span></span>' +
+        (galleryVisibleToFriends(g) ? ''
+          : '<br><span class="small muted">🔒 Caché aux amis</span>') +
+        '</div></article>';
     }).join('') + '</div>';
   }
   $('#screen').innerHTML = html;
@@ -3334,7 +3507,7 @@ const SHARE_ROLES = [['confiance', 'Personne de confiance'], ['proche', 'Ami pro
 function viewShare() {
   const front = currentFront();
   let html = plusBack('Partage et profil public',
-    'Privé par défaut. Tes amis invités regardent ton front, tes alters et ton inner depuis l’onglet Amis ; ici, tu prépares tes choix de partage.') +
+    'Privé par défaut. Tes amis invités regardent ton front, tes alters, ton inner et ta galerie depuis l’onglet Amis ; ici, tu prépares tes choix de partage.') +
     '<section class="card"><h2>Permissions par rôle</h2>';
   SHARE_ROLES.forEach(([role, label]) => {
     html += '<h3>' + esc(label) + '</h3>' + SHARE_CATS.map(([cat, catLabel]) =>
