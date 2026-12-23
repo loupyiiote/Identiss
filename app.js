@@ -3,10 +3,11 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v17';
+const APP_VERSION = 'v18';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
+const VAPID_PUBLIC_KEY = String(CFG.VAPID_PUBLIC_KEY || '').trim();
 const REMOTE = !!(SUPABASE_URL && SUPABASE_KEY);
 const LS = {
   session: 'identiss-session',
@@ -3646,6 +3647,7 @@ function viewSettings() {
     '<label class="field"><span>Nom du système (facultatif)</span>' +
     '<input type="text" id="system-name" value="' + esc(S.systemName || '') + '" placeholder="Le nom de ton système"></label>' +
     '<button class="btn btn-primary btn-big" type="submit">Enregistrer</button></form>' +
+    '<div id="admin-notif-slot"></div>' +
     '<section class="card"><h2>Version</h2><p>Identiss ' + APP_VERSION + ' · ' +
     (demoMode ? 'mode démo local' : 'compte synchronisé') + '</p>' +
     '<p class="muted">Données : environ ' + Math.round(stateSize() / 1024) + ' Ko.</p></section>';
@@ -3670,6 +3672,173 @@ function viewSettings() {
     S.systemName = $('#system-name').value.trim();
     touch(); render(); toast('Nom du système enregistré.');
   });
+  setupAdminNotifCard();
+}
+
+/* ---------- Notification créatrice : nouvelles inscriptions ----------
+   Visible uniquement sur le compte administratrice de Ginette (vérifié
+   côté serveur par la RPC identiss_is_admin). La notification contient
+   l'adresse e-mail de la personne inscrite, à sa demande explicite, et
+   ne part que vers ses propres appareils abonnés. */
+function pushSupported() {
+  return 'serviceWorker' in navigator && 'PushManager' in window &&
+    'Notification' in window && !!VAPID_PUBLIC_KEY;
+}
+function vapidKeyBytes() {
+  const pad = '='.repeat((4 - (VAPID_PUBLIC_KEY.length % 4)) % 4);
+  const raw = atob((VAPID_PUBLIC_KEY + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+async function currentPushSubscription() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+async function pushSubscriptionSaved(endpoint) {
+  const rows = await apiFetch('/rest/v1/identiss_push_subscriptions?user_id=eq.' +
+    encodeURIComponent(userId()) + '&endpoint=eq.' + encodeURIComponent(endpoint) +
+    '&select=id');
+  return Array.isArray(rows) && rows.length > 0;
+}
+async function setupAdminNotifCard() {
+  const slot = $('#admin-notif-slot');
+  if (!slot || demoMode || !session) return;
+  let isAdmin = false;
+  try {
+    isAdmin = await apiFetch('/rest/v1/rpc/identiss_is_admin', {
+      method: 'POST', body: {}
+    }) === true;
+  } catch (e) { return; }
+  if (!isAdmin || !document.body.contains(slot)) return;
+
+  async function draw(message) {
+    if (!document.body.contains(slot)) return;
+    let stateHtml = '';
+    let buttons = '';
+    if (!pushSupported()) {
+      stateHtml = isIOS() && !isStandalone()
+        ? '<p>Pour recevoir la notification sur ton iPhone, ouvre Identiss ' +
+          '<strong>installée sur ton écran d’accueil</strong> (depuis Safari : ' +
+          'Partager → « Sur l’écran d’accueil », iOS 16.4 ou plus récent), ' +
+          'puis reviens ici. Dans Safari ou dans la fenêtre Muse, les ' +
+          'notifications ne peuvent pas arriver.</p>'
+        : '<p>Ce navigateur ne propose pas les notifications pour Identiss ici. ' +
+          'Ouvre Identiss installée sur ton écran d’accueil, puis reviens ici.</p>';
+    } else if (Notification.permission === 'denied') {
+      stateHtml = '<p>Les notifications sont <strong>refusées</strong> pour Identiss ' +
+        'sur cet appareil. Pour les autoriser : Réglages de l’iPhone → ' +
+        'Notifications → Identiss → Autoriser les notifications, puis reviens ici.</p>';
+    } else {
+      let active = false;
+      try {
+        const sub = await currentPushSubscription();
+        active = !!(sub && Notification.permission === 'granted' &&
+          await pushSubscriptionSaved(sub.endpoint));
+      } catch (e) { active = false; }
+      if (active) {
+        stateHtml = '<p>✅ <strong>Activé sur cet appareil.</strong> Quand quelqu’un ' +
+          'créera un compte Identiss, tu recevras une notification ici, avec son ' +
+          'adresse e-mail, la date et l’heure.</p>';
+        buttons = '<div class="actions">' +
+          '<button class="btn btn-green" id="admin-notif-test">Envoyer une notification d’essai</button>' +
+          '<button class="btn btn-ghost" id="admin-notif-off">Désactiver sur cet appareil</button></div>';
+      } else {
+        stateHtml = '<p>Quand quelqu’un créera un compte Identiss, tu recevras une ' +
+          'notification sur cet appareil, avec son adresse e-mail, la date et l’heure. ' +
+          'Toi seule, en tant que créatrice, recevras ces notifications.</p>';
+        buttons = '<button class="btn btn-primary btn-big" id="admin-notif-on">' +
+          '🔔 Activer sur cet appareil</button>';
+      }
+    }
+    slot.innerHTML = '<section class="card"><h2>🔔 Nouvelles inscriptions</h2>' +
+      stateHtml + buttons +
+      '<p class="info" id="admin-notif-msg" ' + (message ? '' : 'hidden') + '>' +
+      esc(message || '') + '</p></section>';
+    const on = $('#admin-notif-on', slot);
+    if (on) on.onclick = enableAdminNotif;
+    const off = $('#admin-notif-off', slot);
+    if (off) off.onclick = disableAdminNotif;
+    const test = $('#admin-notif-test', slot);
+    if (test) test.onclick = testAdminNotif;
+  }
+
+  async function enableAdminNotif() {
+    // La demande de permission peut masquer la page : suspendre
+    // l'auto-verrouillage comme pour le sélecteur de fichiers.
+    markFilePickerOpened();
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        await draw('La permission n’a pas été acceptée : aucune notification ne pourra arriver sur cet appareil.');
+        return;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: vapidKeyBytes()
+      });
+      const json = sub.toJSON();
+      await apiFetch('/rest/v1/identiss_push_subscriptions?on_conflict=user_id,endpoint', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates,return=representation',
+        body: {
+          user_id: userId(),
+          endpoint: sub.endpoint,
+          p256dh: (json.keys && json.keys.p256dh) || '',
+          auth: (json.keys && json.keys.auth) || '',
+          prefs: { enabled: true, inscriptions: true }
+        }
+      });
+      await draw('C’est activé sur cet appareil. Tu peux envoyer une notification d’essai pour vérifier.');
+      toast('Notifications d’inscription activées.');
+    } catch (e) {
+      await draw('L’activation n’a pas abouti sur cet appareil. Vérifie qu’Identiss est bien installée sur ton écran d’accueil et que tu as accepté la permission, puis réessaie.');
+    } finally {
+      markFilePickerReturned();
+    }
+  }
+
+  async function disableAdminNotif() {
+    try {
+      const sub = await currentPushSubscription();
+      if (sub) {
+        await apiFetch('/rest/v1/identiss_push_subscriptions?user_id=eq.' +
+          encodeURIComponent(userId()) + '&endpoint=eq.' +
+          encodeURIComponent(sub.endpoint), { method: 'DELETE' });
+        await sub.unsubscribe();
+      }
+      await draw('Désactivé sur cet appareil. Tu pourras le réactiver ici quand tu voudras.');
+    } catch (e) {
+      await draw('La désactivation n’a pas abouti. Réessaie dans un moment.');
+    }
+  }
+
+  async function testAdminNotif() {
+    try {
+      const sess = await ensureSession();
+      const res = await fetch(SUPABASE_URL + '/functions/v1/notify-signup', {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: 'Bearer ' + (sess ? sess.access_token : ''),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ test: true })
+      });
+      const data = await parseRes(res);
+      if (res.ok && data && Number(data.sent) >= 1) {
+        await draw('Notification d’essai envoyée : elle doit apparaître sur cet appareil dans quelques secondes.');
+      } else {
+        await draw('L’essai n’a pas pu être envoyé. Vérifie la connexion, puis réessaie.');
+      }
+    } catch (e) {
+      await draw('L’essai n’a pas pu être envoyé. Vérifie la connexion, puis réessaie.');
+    }
+  }
+
+  await draw('');
 }
 function viewSecurity() {
   const d = device();
