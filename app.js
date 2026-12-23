@@ -1,9 +1,9 @@
-/* Identiss PWA v4 — compte synchronisé Supabase (nouveau projet séparé),
+/* Identiss PWA v5 — compte synchronisé Supabase (nouveau projet séparé),
    mode démo local clairement étiqueté tant que config.js est vide.
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v4';
+const APP_VERSION = 'v5';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -54,6 +54,7 @@ function emptyState() {
     version: 1, systemName: '',
     settings: {
       theme: 'noel', access: 'standard', lockDelay: 0,
+      isSystem: null, displayName: '',
       sharing: {
         confiance: { front: true, alters: true, journal: false, notes: false, chat: false, sondages: true, inner: false },
         proche: { front: true, alters: true, journal: false, notes: false, chat: false, sondages: false, inner: false },
@@ -80,6 +81,8 @@ function normalizeState(input) {
   if (!['noel','clair','nuit','auto'].includes(s.settings.theme)) s.settings.theme = 'noel';
   if (!['standard','confort','malvoyance'].includes(s.settings.access)) s.settings.access = 'standard';
   if (![0,5,15].includes(Number(s.settings.lockDelay))) s.settings.lockDelay = 0;
+  if (s.settings.isSystem !== true && s.settings.isSystem !== false) s.settings.isSystem = null;
+  if (typeof s.settings.displayName !== 'string') s.settings.displayName = '';
   return s;
 }
 
@@ -101,6 +104,10 @@ let groupFilter = '';
 let statsRange = { kind: '7', from: '', to: '' };
 let calMonth = new Date(); calMonth.setDate(1);
 let deferredInstall = null;
+let amis = { loaded: false, error: '', invitations: [], access: [], sharedAccess: [], snapshots: {}, profiles: {}, trimmed: false };
+let pendingFriendCode = '';
+try { pendingFriendCode = localStorage.getItem('identiss-ami-code') || ''; } catch (e) {}
+let snapshotTimer = null;
 
 function loadJSON(key) {
   try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; }
@@ -202,6 +209,7 @@ function friendlyError(status, payload) {
   else if (/email not confirmed/i.test(raw)) msg = 'Ton adresse e-mail n’est pas encore confirmée. Vérifie ta boîte e-mail, puis connecte-toi.';
   else if (/password/i.test(raw) && status === 422) msg = 'Ce mot de passe est trop court ou trop simple. Choisis-en un d’au moins 8 caractères.';
   else if (status === 401 || status === 403) msg = 'Ta session a expiré. Reconnecte-toi pour continuer.';
+  else if (/invitation/i.test(raw) && raw.length < 220) msg = raw;
   else if (status === 404) msg = 'La table Identiss est introuvable côté serveur : le schéma SQL n’a peut-être pas encore été appliqué.';
   const e = new Error(msg); e.status = status; return e;
 }
@@ -374,7 +382,7 @@ async function syncNow() {
       dirty = JSON.stringify(S) !== sentJson;
       conflictRemote = null; syncState = dirty ? 'attente' : 'ok';
       persistCache(); updateSyncBadge();
-      if (dirty) scheduleSync();
+      if (dirty) scheduleSync(); else scheduleSnapshotPublish();
       return true;
     }
     // Aucune ligne mise à jour : un autre appareil a écrit entre-temps.
@@ -386,6 +394,7 @@ async function syncNow() {
       });
       baseVersion = created && created[0] ? Number(created[0].version) : 1;
       dirty = false; syncState = 'ok'; persistCache(); updateSyncBadge();
+      scheduleSnapshotPublish();
       return true;
     }
     conflictRemote = row; syncState = 'conflit'; updateSyncBadge();
@@ -1110,6 +1119,7 @@ async function enterApp() {
   render();
   if (conflictRemote) showConflict();
   else if (dirty) scheduleSync();
+  scheduleSnapshotPublish();
 }
 function lockNow() {
   unlocked = false;
@@ -1189,7 +1199,7 @@ function registerSW() {
 /* ---------- Navigation et rendu ---------- */
 const TABS = [
   ['accueil', '🏠', 'Accueil'], ['alters', '🌸', 'Alters'], ['inner', '🗺️', 'Inner'],
-  ['journal', '📖', 'Journal'], ['chat', '💬', 'Chat'], ['plus', '☰', 'Plus']
+  ['journal', '📖', 'Journal'], ['chat', '💬', 'Chat'], ['amis', '🤝', 'Amis'], ['plus', '☰', 'Plus']
 ];
 function go(tab, view, id, extra) {
   route = { tab, view: view || 'home', id: id || null, extra: extra || null };
@@ -1209,7 +1219,7 @@ function render() {
   updateSyncBadge();
   const views = {
     accueil: viewHome, alters: viewAlters, inner: viewInner,
-    journal: viewJournal, chat: viewChat, plus: viewPlus
+    journal: viewJournal, chat: viewChat, amis: viewAmis, plus: viewPlus
   };
   (views[route.tab] || viewHome)();
 }
@@ -1229,6 +1239,28 @@ function viewHome() {
     '<div class="grow"><h1 style="margin:0">' + (noel ? 'Joyeux Noël ! 🎄' : 'Bonjour') + '</h1>' +
     '<p class="muted" style="margin:.2rem 0">' + esc(S.systemName || 'Identiss — ton système, à ton rythme.') + '</p></div></div>';
   if (demoMode) html += '<p><span class="demo-badge">🧪 Mode démo local</span></p>';
+
+  if (S.settings.isSystem === null) {
+    html += '<section class="card"><h2>🌸 Es-tu un système ?</h2>' +
+      '<p>Si tu es un système, tu notes tes alters, ton front et ton inner world, et tu peux inviter des proches à les regarder. ' +
+      'Si tu n’es pas un système, tu peux regarder les systèmes des personnes qui t’invitent. ' +
+      'Tu pourras changer d’avis dans Plus &gt; Paramètres, sans rien perdre.</p>' +
+      '<div class="actions"><button class="btn btn-primary" id="home-is-system">Je suis un système</button>' +
+      '<button class="btn btn-green" id="home-not-system">Je ne suis pas un système</button></div></section>';
+  } else if (S.settings.isSystem === false) {
+    html += '<section class="card"><h2>🤝 Amis</h2>' +
+      '<p>Tu regardes les systèmes de tes proches : leur front, leurs alters et leur inner world, en lecture seule.</p>' +
+      '<button class="btn btn-primary btn-big" id="home-amis">Voir les systèmes de mes amis</button></section>';
+  } else {
+    html += '<section class="card"><h2>🤝 Amis</h2>' +
+      '<p>Invite un proche avec un code ou un lien : il pourra regarder ton front, tes alters et ton inner world, sans rien modifier.</p>' +
+      '<button class="btn btn-primary btn-big" id="home-amis">Ouvrir Amis</button></section>';
+  }
+  if (pendingFriendCode) {
+    html += '<section class="card"><h2>💌 Invitation reçue</h2>' +
+      '<p>Un système t’invite à regarder son front, ses alters et son inner world.</p>' +
+      '<button class="btn btn-green btn-big" id="home-ami-accept">Voir l’invitation dans Amis</button></section>';
+  }
 
   html += '<section class="front-bubble" aria-label="Qui front maintenant">';
   if (!S.members.filter((m) => !m.archived).length) {
@@ -1312,6 +1344,14 @@ function viewHome() {
         .map((t) => '<div class="card soft"><p>« ' + esc(t.text) + ' »</p><p class="muted">— ' +
           esc(memberName(t.memberId, 'Le système')) + ', ' + esc(fmtDate(t.createdAt)) + '</p></div>').join('') + '</div>');
   };
+  const isSysBtn = $('#home-is-system');
+  if (isSysBtn) isSysBtn.onclick = () => setIsSystem(true);
+  const notSysBtn = $('#home-not-system');
+  if (notSysBtn) notSysBtn.onclick = () => setIsSystem(false);
+  const amisBtn = $('#home-amis');
+  if (amisBtn) amisBtn.onclick = () => go('amis');
+  const amiAccept = $('#home-ami-accept');
+  if (amiAccept) amiAccept.onclick = () => go('amis');
   $('#home-bloc').onclick = () => go('plus', 'blocnotes');
   $('#home-inner').onclick = () => go('inner');
 }
@@ -1817,6 +1857,521 @@ function viewChat() {
     });
     touch(); render();
     window.scrollTo({ top: document.body.scrollHeight });
+  });
+}
+
+/* ---------- Amis : regarder le système d'un proche ---------- */
+function setIsSystem(value) {
+  S.settings.isSystem = value;
+  touch();
+  render();
+  toast(value
+    ? 'Noté : tu es un système. Tes amis invités pourront regarder ton front, tes alters et ton inner.'
+    : 'Noté : tu n’es pas un système. Tu peux regarder les systèmes de tes amis dans l’onglet Amis.');
+  scheduleSnapshotPublish(true);
+}
+function sharedSnapshotData() {
+  const front = currentFront();
+  const alters = S.members.filter((m) => !m.archived).map((m) => ({
+    id: m.id, name: m.name, pronouns: m.pronouns || '', role: m.role || '',
+    age: m.age || '', color: m.color || '', symbol: m.symbol || '',
+    photo: m.photo || '', banner: m.banner || '', about: m.about || '',
+    soothes: m.soothes || '', avoid: m.avoid || '',
+    customInfos: Array.isArray(m.customInfos) ? m.customInfos : []
+  }));
+  const places = S.places.map((p) => ({
+    id: p.id, name: p.name, symbol: p.symbol || '', color: p.color || '',
+    image: p.image || '', description: p.description || '',
+    x: p.x == null ? 50 : p.x, y: p.y == null ? 50 : p.y,
+    residentIds: Array.isArray(p.residentIds) ? p.residentIds : []
+  }));
+  let data = {
+    systemName: S.systemName || '',
+    front: front ? {
+      start: front.start, comment: front.comment || '',
+      entries: (front.entries || []).map((e) => ({ memberId: e.memberId, presence: e.presence }))
+    } : null,
+    alters, places, updatedAt: nowISO(), trimmed: false
+  };
+  const limit = 5.4 * 1024 * 1024;
+  const size = () => JSON.stringify(data).length;
+  if (size() > limit) {
+    data.trimmed = true;
+    data.alters.forEach((a) => { a.banner = ''; });
+  }
+  if (size() > limit) data.places.forEach((p) => { p.image = ''; });
+  if (size() > limit) data.alters.forEach((a) => { a.photo = ''; });
+  return data;
+}
+async function syncProfile() {
+  if (demoMode || !userId()) return;
+  await apiFetch('/rest/v1/identiss_profiles?on_conflict=user_id', {
+    method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal',
+    body: {
+      user_id: userId(),
+      display_name: (S.settings.displayName || S.systemName || '').slice(0, 80),
+      is_system: S.settings.isSystem,
+      updated_at: nowISO()
+    }
+  });
+}
+function scheduleSnapshotPublish(force) {
+  if (demoMode || !session) return;
+  clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => { publishSnapshot(!!force).catch(() => {}); }, force ? 300 : 1600);
+}
+async function publishSnapshot(force) {
+  if (demoMode || !userId() || !navigator.onLine) return false;
+  try {
+    await syncProfile();
+    if (S.settings.isSystem !== true) {
+      if (S.settings.isSystem === false) {
+        await apiFetch('/rest/v1/identiss_shared_snapshot?owner_id=eq.' +
+          encodeURIComponent(userId()), { method: 'DELETE', prefer: 'return=minimal' });
+      }
+      return true;
+    }
+    const data = sharedSnapshotData();
+    amis.trimmed = !!data.trimmed;
+    const hashSource = JSON.stringify(Object.assign({}, data, { updatedAt: '' }));
+    let hash = 0;
+    for (let i = 0; i < hashSource.length; i++) hash = ((hash << 5) - hash + hashSource.charCodeAt(i)) | 0;
+    const hashKey = 'identiss-snapshot-hash:' + userId();
+    if (!force && localStorage.getItem(hashKey) === String(hash)) return true;
+    await apiFetch('/rest/v1/identiss_shared_snapshot?on_conflict=owner_id', {
+      method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal',
+      body: { owner_id: userId(), data, updated_at: nowISO() }
+    });
+    localStorage.setItem(hashKey, String(hash));
+    return true;
+  } catch (e) {
+    // L'instantané amis ne doit jamais casser la synchro principale.
+    return false;
+  }
+}
+async function loadAmis() {
+  amis.error = '';
+  if (demoMode) { amis.loaded = true; return; }
+  const me = encodeURIComponent(userId());
+  const [invitations, access, sharedAccess] = await Promise.all([
+    apiFetch('/rest/v1/identiss_friend_invitations?owner_id=eq.' + me +
+      '&select=id,code,created_at,expires_at,used_at,revoked_at&order=created_at.desc'),
+    apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' + me +
+      '&select=owner_id,friend_id,created_at&order=created_at.desc'),
+    apiFetch('/rest/v1/identiss_friend_access?friend_id=eq.' + me +
+      '&select=owner_id,friend_id,created_at&order=created_at.desc')
+  ]);
+  amis.invitations = Array.isArray(invitations) ? invitations : [];
+  amis.access = Array.isArray(access) ? access : [];
+  amis.sharedAccess = Array.isArray(sharedAccess) ? sharedAccess : [];
+  const ownerIds = amis.sharedAccess.map((a) => a.owner_id);
+  amis.snapshots = {};
+  if (ownerIds.length) {
+    const rows = await apiFetch('/rest/v1/identiss_shared_snapshot?owner_id=in.(' +
+      ownerIds.map(encodeURIComponent).join(',') + ')&select=owner_id,data,updated_at');
+    (rows || []).forEach((r) => { amis.snapshots[r.owner_id] = r; });
+  }
+  const profileIds = Array.from(new Set(
+    amis.access.map((a) => a.friend_id).concat(ownerIds)));
+  amis.profiles = {};
+  if (profileIds.length) {
+    const rows = await apiFetch('/rest/v1/identiss_profiles?user_id=in.(' +
+      profileIds.map(encodeURIComponent).join(',') + ')&select=user_id,display_name,is_system');
+    (rows || []).forEach((r) => { amis.profiles[r.user_id] = r; });
+  }
+  amis.loaded = true;
+}
+function friendInviteLink(code) {
+  return location.origin + location.pathname + '?ami=' + encodeURIComponent(code);
+}
+function makeInviteCode() {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes).map((b) => alphabet[b % alphabet.length]).join('');
+}
+function sharedAlterById(data, id) {
+  return (data.alters || []).find((a) => a.id === id) || null;
+}
+function sharedFrontHtml(data) {
+  if (!data.front || !(data.front.entries || []).length) {
+    return '<p class="muted">Personne n’est noté au front pour l’instant.</p>';
+  }
+  return data.front.entries.map((e) => {
+    const m = sharedAlterById(data, e.memberId);
+    return '<div class="row" style="margin:.6rem 0">' + avatarHtml(m, 64) +
+      '<div class="grow"><strong style="font-size:1.2rem">' + esc(m ? m.name : 'Alter inconnu') + '</strong><br>' +
+      '<span class="chip on">' + esc(presenceLabel(e.presence)) + '</span>' +
+      (m && m.pronouns ? '<span class="chip">' + esc(m.pronouns) + '</span>' : '') + '</div></div>';
+  }).join('') +
+    '<p class="muted">Depuis ' + esc(fmtDate(data.front.start)) + '</p>' +
+    (data.front.comment ? '<p>« ' + esc(data.front.comment) + ' »</p>' : '');
+}
+function openSharedAlter(data, id) {
+  const m = sharedAlterById(data, id);
+  if (!m) return;
+  const places = (data.places || []).filter((p) => (p.residentIds || []).includes(m.id));
+  const sections = [
+    ['À propos', m.about], ['Ce qui l’apaise', m.soothes], ['À éviter', m.avoid]
+  ].filter(([, v]) => v);
+  openModal(m.name,
+    (m.banner ? '<img class="banner" src="' + esc(m.banner) + '" alt="">' : '') +
+    '<div class="row wrap" style="margin-top:.8rem">' + avatarHtml(m, 84) +
+    '<div class="grow"><strong style="font-size:1.3rem">' + esc(m.name) + '</strong><br>' +
+    '<span class="muted">' + esc([m.pronouns, m.role, m.age ? 'Âge : ' + m.age : '']
+      .filter(Boolean).join(' · ') || 'Alter du système') + '</span></div></div>' +
+    sections.map(([t, v]) => '<h3>' + esc(t) + '</h3><p>' + esc(v).replace(/\n/g, '<br>') + '</p>').join('') +
+    ((m.customInfos || []).length
+      ? '<h3>Infos</h3><dl class="kv">' + m.customInfos.map((i) =>
+          '<dt>' + esc(i.label) + '</dt><dd>' + esc(i.value) + '</dd>').join('') + '</dl>' : '') +
+    (places.length
+      ? '<h3>Vit dans l’inner</h3>' + places.map((p) =>
+          '<span class="chip">' + esc(p.symbol || '🏠') + ' ' + esc(p.name) + '</span>').join('') : ''));
+}
+function openSharedPlace(data, id) {
+  const p = (data.places || []).find((x) => x.id === id);
+  if (!p) return;
+  const residents = (p.residentIds || []).map((mid) => sharedAlterById(data, mid)).filter(Boolean);
+  openModal(p.name,
+    (p.image ? '<img class="banner" style="height:210px" src="' + esc(p.image) + '" alt="">' : '') +
+    '<h3>' + esc(p.symbol || '🏠') + ' ' + esc(p.name) + '</h3>' +
+    (p.description ? '<p>' + esc(p.description).replace(/\n/g, '<br>') + '</p>'
+      : '<p class="muted">Pas encore de description.</p>') +
+    '<h3>Alters qui y vivent</h3>' +
+    (residents.length
+      ? '<div class="list">' + residents.map((m) =>
+          '<div class="row">' + avatarHtml(m, 52) + '<div class="grow"><strong>' + esc(m.name) +
+          '</strong></div></div>').join('') + '</div>'
+      : '<p class="muted">Personne pour l’instant.</p>'));
+}
+function viewSharedSystem(ownerId) {
+  const row = amis.snapshots[ownerId];
+  const profile = amis.profiles[ownerId] || {};
+  if (!amis.loaded) {
+    $('#screen').innerHTML = pageTitle('Amis', 'Chargement…');
+    loadAmis().then(() => { if (route.tab === 'amis') render(); })
+      .catch((e) => { amis.error = e.message; amis.loaded = true; render(); });
+    return;
+  }
+  if (!row) {
+    $('#screen').innerHTML = '<button class="btn btn-ghost btn-small" id="amis-back">← Amis</button>' +
+      pageTitle('Système partagé', '') +
+      emptyHtml('🤝', 'Rien à regarder pour l’instant',
+        'Ce système n’a pas encore publié ce que ses amis peuvent voir, ou l’accès a été retiré.');
+    $('#amis-back').onclick = () => go('amis');
+    return;
+  }
+  const data = row.data || {};
+  const title = data.systemName || profile.display_name || 'Système partagé';
+  const alters = (data.alters || []).slice()
+    .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  let html = '<button class="btn btn-ghost btn-small" id="amis-back">← Amis</button>' +
+    pageTitle(title, 'Lecture seule : front, alters et inner world. Mis à jour le ' + fmtDate(row.updated_at) + '.');
+  html += '<section class="front-bubble"><p class="muted" style="margin:0">En ce moment</p>' +
+    sharedFrontHtml(data) + '</section>';
+  html += '<section class="card"><h2>🌸 Alters (' + alters.length + ')</h2>' +
+    memberSearchHtml('amis-alter-search') +
+    '<div class="list">' + alters.map((m) =>
+      '<article class="card soft" data-amis-alter-row="' +
+      esc(norm(m.name + ' ' + (m.pronouns || ''))) + '"><div class="row">' + avatarHtml(m) +
+      '<div class="grow"><strong style="font-size:1.12rem">' + esc(m.name) + '</strong><br>' +
+      '<span class="muted">' + esc([m.pronouns, m.role].filter(Boolean).join(' · ') || 'Alter du système') +
+      '</span></div><button class="btn btn-ghost btn-small" data-shared-alter="' + esc(m.id) +
+      '">Profil</button></div></article>').join('') + '</div>' +
+    '<p class="muted" id="amis-alter-none" hidden>Aucun alter ne correspond à cette recherche.</p></section>';
+  html += '<section class="card"><h2>🗺️ Inner world</h2>' +
+    '<div class="map" role="group" aria-label="Carte de l’inner world partagé">' +
+    (data.places || []).map((p) =>
+      '<button type="button" class="place-pin" data-shared-place="' + esc(p.id) + '" style="left:' +
+      Number(p.x == null ? 50 : p.x) + '%;top:' + Number(p.y == null ? 50 : p.y) +
+      '%;border-color:' + esc(p.color || '#db2777') + '">' +
+      (p.image ? '<img src="' + esc(p.image) + '" alt="">'
+        : '<span aria-hidden="true">' + esc(p.symbol || '🏠') + '</span>') +
+      '<small>' + esc(p.name) + '</small></button>').join('') + '</div>' +
+    ((data.places || []).length
+      ? '<div class="list" style="margin-top:.8rem">' + data.places.map((p) => {
+          const residents = (p.residentIds || [])
+            .map((mid) => sharedAlterById(data, mid)).filter(Boolean).map((m) => m.name);
+          return '<article class="card soft">' +
+            (p.image ? '<img class="banner" src="' + esc(p.image) + '" alt="">' : '') +
+            '<h3>' + esc(p.symbol || '🏠') + ' ' + esc(p.name) + '</h3>' +
+            (p.description ? '<p>' + esc(p.description) + '</p>' : '') +
+            '<p class="muted">Habitants : ' + esc(residents.join(', ') || 'personne pour l’instant') + '</p>' +
+            '<button class="btn btn-ghost btn-small" data-shared-place="' + esc(p.id) + '">Ouvrir le lieu</button></article>';
+        }).join('') + '</div>'
+      : '<p class="muted">Aucun lieu dans l’inner pour l’instant.</p>') + '</section>';
+  html += '<button class="btn btn-danger btn-big" id="amis-leave">Quitter ce système</button>';
+  $('#screen').innerHTML = html;
+  $('#amis-back').onclick = () => go('amis');
+  bindRowSearch(document, '#amis-alter-search', 'data-amis-alter-row');
+  const search = $('#amis-alter-search');
+  if (search) search.addEventListener('input', () => {
+    const any = $$('[data-amis-alter-row]').some((r) => !r.hidden);
+    $('#amis-alter-none').hidden = any;
+  });
+  $$('[data-shared-alter]').forEach((b) => {
+    b.onclick = () => openSharedAlter(data, b.dataset.sharedAlter);
+  });
+  $$('[data-shared-place]').forEach((b) => {
+    b.onclick = () => openSharedPlace(data, b.dataset.sharedPlace);
+  });
+  $('#amis-leave').onclick = () => {
+    confirmModal('Quitter ce système ?',
+      'Tu ne pourras plus regarder son front, ses alters ni son inner world, sauf si on t’invite à nouveau.',
+      'Oui, quitter', async () => {
+        try {
+          await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
+            encodeURIComponent(ownerId) + '&friend_id=eq.' + encodeURIComponent(userId()),
+            { method: 'DELETE', prefer: 'return=minimal' });
+          amis.loaded = false;
+          go('amis');
+          toast('Tu as quitté ce système.');
+        } catch (e) { toast(e.message); }
+      });
+  };
+}
+function viewAmis() {
+  if (route.view === 'shared' && route.id) return viewSharedSystem(route.id);
+  const isSys = S.settings.isSystem;
+  let html = pageTitle('Amis',
+    'Les proches que tu invites peuvent regarder ton front, tes alters et ton inner world, en lecture seule. ' +
+    'Et toi, tu peux regarder les systèmes des personnes qui t’invitent.');
+  if (demoMode) {
+    html += '<section class="card"><h2>🧪 Mode démo local</h2>' +
+      '<p>Les amis entre téléphones ont besoin du compte synchronisé. Dans la vraie Identiss, ' +
+      'tu inviteras un proche avec un code ou un lien, et il regardera ton système en lecture seule.</p></section>';
+    $('#screen').innerHTML = html;
+    return;
+  }
+  if (!amis.loaded) {
+    html += '<section class="card"><p class="muted">Chargement de tes amis…</p></section>';
+    $('#screen').innerHTML = html;
+    loadAmis().then(() => { if (route.tab === 'amis') render(); })
+      .catch((e) => { amis.error = e.message; amis.loaded = true; if (route.tab === 'amis') render(); });
+    return;
+  }
+  if (amis.error) html += '<p class="error" role="alert">' + esc(amis.error) + '</p>';
+
+  if (pendingFriendCode) {
+    html += '<section class="card"><h2>💌 Invitation reçue</h2>' +
+      '<p>Un système t’invite à regarder son front, ses alters et son inner world.</p>' +
+      '<div class="actions"><button class="btn btn-green" id="amis-accept-pending">Accepter l’invitation</button>' +
+      '<button class="btn btn-ghost" id="amis-dismiss-pending">Pas maintenant</button></div></section>';
+  }
+
+  html += '<section class="card"><h2>Ton nom affiché</h2>' +
+    '<p class="muted">Le nom que les systèmes que tu regardes verront dans leur liste d’amis.</p>' +
+    '<label class="field"><span>Prénom ou nom affiché</span>' +
+    '<input type="text" id="amis-display-name" value="' + esc(S.settings.displayName || '') +
+    '" placeholder="Par exemple ton prénom"></label>' +
+    '<button class="btn btn-ghost btn-big" id="amis-display-save">Enregistrer mon nom affiché</button></section>';
+
+  if (isSys === null) {
+    html += '<section class="card"><h2>🌸 Es-tu un système ?</h2>' +
+      '<p>Dis-le ici ou sur l’accueil : si tu es un système, tu pourras inviter des proches à regarder ton front, tes alters et ton inner.</p>' +
+      '<div class="actions"><button class="btn btn-primary" id="amis-is-system">Je suis un système</button>' +
+      '<button class="btn btn-green" id="amis-not-system">Je ne suis pas un système</button></div></section>';
+  }
+
+  if (isSys === true) {
+    const now = Date.now();
+    const pending = amis.invitations.filter((i) =>
+      !i.used_at && !i.revoked_at && new Date(i.expires_at).getTime() > now);
+    html += '<section class="card"><h2>Inviter un proche</h2>' +
+      '<p>Crée une invitation, puis envoie le <strong>code</strong> ou le <strong>lien</strong> à ton proche. ' +
+      'Chaque invitation vaut 7 jours, sert une fois, et tu peux l’annuler. ' +
+      'Ton proche verra ton front, tes alters et ton inner world — jamais ton journal, ton chat ni ton bloc-notes.</p>' +
+      '<button class="btn btn-primary btn-big" id="amis-invite-new">Créer une invitation</button>' +
+      '<button class="btn btn-ghost btn-big" id="amis-publish">Mettre à jour ce que voient mes amis</button>' +
+      (amis.trimmed
+        ? '<p class="muted small">Tes images sont lourdes : pour les amis, certaines bannières ou photos sont allégées. Tes données complètes restent intactes ici.</p>'
+        : '') +
+      (pending.length
+        ? '<h3>Invitations en attente</h3><div class="list">' + pending.map((i) => {
+            const link = friendInviteLink(i.code);
+            return '<article class="card soft"><p>Code : <strong style="font-size:1.25rem;letter-spacing:.08em">' +
+              esc(i.code) + '</strong><br><span class="muted">Expire le ' + esc(fmtDate(i.expires_at)) + '</span></p>' +
+              '<div class="actions">' +
+              '<button class="btn btn-ghost btn-small" data-amis-copy="' + esc(i.code) + '">Copier le code</button>' +
+              '<button class="btn btn-ghost btn-small" data-amis-copy="' + esc(link) + '">Copier le lien</button>' +
+              '<button class="btn btn-green btn-small" data-amis-share="' + esc(link) + '">Partager le lien</button>' +
+              '<button class="btn btn-danger btn-small" data-amis-revoke="' + esc(i.id) + '">Annuler</button>' +
+              '</div></article>';
+          }).join('') + '</div>'
+        : '<p class="muted">Aucune invitation en attente.</p>') +
+      '<h3>Amis qui peuvent regarder ton système</h3>' +
+      (amis.access.length
+        ? '<div class="list">' + amis.access.map((a) => {
+            const p = amis.profiles[a.friend_id] || {};
+            return '<article class="card soft"><div class="row"><div class="grow"><strong>' +
+              esc(p.display_name || 'Un proche') + '</strong><br><span class="muted">Depuis le ' +
+              esc(fmtDate(a.created_at)) + '</span></div>' +
+              '<button class="btn btn-danger btn-small" data-amis-remove="' + esc(a.friend_id) +
+              '">Retirer l’accès</button></div></article>';
+          }).join('') + '</div>'
+        : '<p class="muted">Personne pour l’instant. Crée une invitation pour ajouter un proche.</p>') +
+      '</section>';
+  } else if (isSys === false) {
+    html += '<section class="card"><h2>Tu n’es pas un système</h2>' +
+      '<p>Tu peux regarder les systèmes des proches qui t’invitent, ci-dessous. ' +
+      'Si un jour tu veux noter tes propres alters, change ton choix dans Plus &gt; Paramètres : rien ne sera perdu.</p></section>';
+  }
+
+  html += '<section class="card"><h2>Systèmes partagés avec moi</h2>' +
+    '<label class="field"><span>Code d’invitation reçu</span>' +
+    '<input type="text" id="amis-join-code" autocomplete="off" autocapitalize="characters" ' +
+    'placeholder="Par exemple ABCD2345" value="' + esc(pendingFriendCode || '') + '"></label>' +
+    '<button class="btn btn-primary btn-big" id="amis-join">Rejoindre avec ce code</button>';
+  if (!amis.sharedAccess.length) {
+    html += '<p class="muted">Aucun système partagé avec toi pour l’instant. ' +
+      'Quand un proche t’enverra un code ou un lien, son système apparaîtra ici.</p>';
+  } else {
+    html += '<div class="list">' + amis.sharedAccess.map((a) => {
+      const row = amis.snapshots[a.owner_id];
+      const data = row ? row.data || {} : {};
+      const p = amis.profiles[a.owner_id] || {};
+      const title = data.systemName || p.display_name || 'Un système';
+      const frontNames = data.front && (data.front.entries || []).length
+        ? data.front.entries.map((e) => {
+            const m = sharedAlterById(data, e.memberId);
+            return (m ? m.name : 'Alter inconnu') + ' (' + presenceLabel(e.presence) + ')';
+          }).join(', ')
+        : 'Personne de noté au front';
+      return '<article class="card soft"><h3 style="margin-top:0">🌸 ' + esc(title) + '</h3>' +
+        '<p><strong>En ce moment :</strong> ' + esc(frontNames) + '</p>' +
+        '<p class="muted">' + (data.alters || []).length + ' alter(s) · ' +
+        (data.places || []).length + ' lieu(x) dans l’inner' +
+        (row ? ' · mis à jour le ' + esc(fmtDate(row.updated_at)) : '') + '</p>' +
+        '<div class="actions"><button class="btn btn-primary" data-amis-open="' + esc(a.owner_id) +
+        '">Regarder</button>' +
+        '<button class="btn btn-ghost" data-amis-leave="' + esc(a.owner_id) + '">Quitter</button></div></article>';
+    }).join('') + '</div>';
+  }
+  html += '</section>';
+
+  $('#screen').innerHTML = html;
+
+  async function acceptCode(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) { toast('Écris le code d’invitation reçu.'); return; }
+    try {
+      await apiFetch('/rest/v1/rpc/accept_identiss_friend_invitation', {
+        method: 'POST',
+        body: { p_code: clean, p_display_name: S.settings.displayName || '' }
+      });
+      pendingFriendCode = '';
+      try { localStorage.removeItem('identiss-ami-code'); } catch (e) {}
+      amis.loaded = false;
+      render();
+      toast('Invitation acceptée : bienvenue chez ton proche !');
+    } catch (e) {
+      toast(e.message || 'Invitation impossible pour l’instant.');
+    }
+  }
+  const acceptPending = $('#amis-accept-pending');
+  if (acceptPending) acceptPending.onclick = () => acceptCode(pendingFriendCode);
+  const dismissPending = $('#amis-dismiss-pending');
+  if (dismissPending) dismissPending.onclick = () => {
+    pendingFriendCode = '';
+    try { localStorage.removeItem('identiss-ami-code'); } catch (e) {}
+    render();
+  };
+  $('#amis-display-save').onclick = async () => {
+    S.settings.displayName = $('#amis-display-name').value.trim().slice(0, 80);
+    touch();
+    try { await syncProfile(); toast('Nom affiché enregistré.'); }
+    catch (e) { toast('Nom gardé ici, il partira au retour du réseau.'); }
+    render();
+  };
+  const isBtn = $('#amis-is-system');
+  if (isBtn) isBtn.onclick = () => setIsSystem(true);
+  const notBtn = $('#amis-not-system');
+  if (notBtn) notBtn.onclick = () => setIsSystem(false);
+  const inviteNew = $('#amis-invite-new');
+  if (inviteNew) inviteNew.onclick = async () => {
+    try {
+      await publishSnapshot(true);
+      await apiFetch('/rest/v1/identiss_friend_invitations', {
+        method: 'POST', prefer: 'return=minimal',
+        body: { owner_id: userId(), code: makeInviteCode() }
+      });
+      amis.loaded = false;
+      render();
+      toast('Invitation créée : envoie le code ou le lien à ton proche.');
+    } catch (e) { toast(e.message || 'Invitation impossible pour l’instant.'); }
+  };
+  const publishBtn = $('#amis-publish');
+  if (publishBtn) publishBtn.onclick = async () => {
+    const ok = await publishSnapshot(true);
+    toast(ok ? 'Ce que voient tes amis est à jour.' : 'Mise à jour en attente : réessaie quand le réseau revient.');
+    render();
+  };
+  $$('[data-amis-copy]').forEach((b) => {
+    b.onclick = async () => {
+      try { await navigator.clipboard.writeText(b.dataset.amisCopy); toast('Copié.'); }
+      catch (e) { toast(b.dataset.amisCopy); }
+    };
+  });
+  $$('[data-amis-share]').forEach((b) => {
+    b.onclick = async () => {
+      const link = b.dataset.amisShare;
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: 'Invitation Identiss',
+            text: 'Je t’invite à regarder mon système dans Identiss : ' + link,
+            url: link
+          });
+        } catch (e) { /* partage annulé */ }
+      } else {
+        try { await navigator.clipboard.writeText(link); toast('Lien copié.'); }
+        catch (e) { toast(link); }
+      }
+    };
+  });
+  $$('[data-amis-revoke]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await apiFetch('/rest/v1/identiss_friend_invitations?id=eq.' +
+          encodeURIComponent(b.dataset.amisRevoke),
+          { method: 'PATCH', prefer: 'return=minimal', body: { revoked_at: nowISO() } });
+        amis.loaded = false; render(); toast('Invitation annulée.');
+      } catch (e) { toast(e.message); }
+    };
+  });
+  $$('[data-amis-remove]').forEach((b) => {
+    b.onclick = () => {
+      confirmModal('Retirer cet accès ?',
+        'Ce proche ne pourra plus regarder ton front, tes alters ni ton inner world.',
+        'Oui, retirer', async () => {
+          try {
+            await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
+              encodeURIComponent(userId()) + '&friend_id=eq.' +
+              encodeURIComponent(b.dataset.amisRemove),
+              { method: 'DELETE', prefer: 'return=minimal' });
+            amis.loaded = false; render(); toast('Accès retiré.');
+          } catch (e) { toast(e.message); }
+        });
+    };
+  });
+  $('#amis-join').onclick = () => acceptCode($('#amis-join-code').value);
+  $$('[data-amis-open]').forEach((b) => {
+    b.onclick = () => go('amis', 'shared', b.dataset.amisOpen);
+  });
+  $$('[data-amis-leave]').forEach((b) => {
+    b.onclick = () => {
+      const ownerId = b.dataset.amisLeave;
+      confirmModal('Quitter ce système ?',
+        'Tu ne pourras plus regarder son front, ses alters ni son inner world, sauf si on t’invite à nouveau.',
+        'Oui, quitter', async () => {
+          try {
+            await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
+              encodeURIComponent(ownerId) + '&friend_id=eq.' + encodeURIComponent(userId()),
+              { method: 'DELETE', prefer: 'return=minimal' });
+            amis.loaded = false; render(); toast('Tu as quitté ce système.');
+          } catch (e) { toast(e.message); }
+        });
+    };
   });
 }
 
@@ -2345,7 +2900,7 @@ const SHARE_ROLES = [['confiance', 'Personne de confiance'], ['proche', 'Ami pro
 function viewShare() {
   const front = currentFront();
   let html = plusBack('Partage et profil public',
-    'Privé par défaut. Les amis réels entre téléphones viendront dans une prochaine étape : ici, tu prépares tes choix.') +
+    'Privé par défaut. Tes amis invités regardent ton front, tes alters et ton inner depuis l’onglet Amis ; ici, tu prépares tes choix de partage.') +
     '<section class="card"><h2>Permissions par rôle</h2>';
   SHARE_ROLES.forEach(([role, label]) => {
     html += '<h3>' + esc(label) + '</h3>' + SHARE_CATS.map(([cat, catLabel]) =>
@@ -2398,6 +2953,11 @@ function viewSettings() {
       .map(([v, l]) => '<button data-access-choice="' + v + '" aria-pressed="' +
         (S.settings.access === v) + '">' + l + '</button>').join('') + '</div>' +
     '<p class="muted">Confort : texte un peu plus grand. Malvoyance : très grand texte et gros boutons.</p></section>' +
+    '<section class="card"><h2>Système ou pas ?</h2>' +
+    '<div class="segmented" role="group" aria-label="Système ou pas">' +
+    '<button data-system-choice="true" aria-pressed="' + (S.settings.isSystem === true) + '">Je suis un système</button>' +
+    '<button data-system-choice="false" aria-pressed="' + (S.settings.isSystem === false) + '">Je ne suis pas un système</button></div>' +
+    '<p class="muted">Changer ne supprime rien. Si tu n’es plus noté·e comme système, tes amis ne voient plus ton instantané partagé, mais tes données restent dans Identiss.</p></section>' +
     '<form id="settings-form" class="card"><h2>Système</h2>' +
     '<label class="field"><span>Nom du système (facultatif)</span>' +
     '<input type="text" id="system-name" value="' + esc(S.systemName || '') + '" placeholder="Le nom de ton système"></label>' +
@@ -2417,6 +2977,9 @@ function viewSettings() {
       S.settings.access = b.dataset.accessChoice;
       touch(); render(); toast('Accessibilité enregistrée.');
     };
+  });
+  $$('[data-system-choice]').forEach((b) => {
+    b.onclick = () => setIsSystem(b.dataset.systemChoice === 'true');
   });
   $('#settings-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -2664,6 +3227,14 @@ async function handleAuthHash() {
   return true;
 }
 async function init() {
+  try {
+    const amiCode = new URLSearchParams(location.search).get('ami');
+    if (amiCode) {
+      pendingFriendCode = amiCode.trim().toUpperCase();
+      localStorage.setItem('identiss-ami-code', pendingFriendCode);
+      history.replaceState(null, '', location.pathname + location.hash);
+    }
+  } catch (e) { /* lien sans code */ }
   loadCache();
   applyAppearance();
   setupInstall();
