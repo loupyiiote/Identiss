@@ -2,7 +2,11 @@
 
 Application pour systèmes pluriels (TDI et troubles dissociatifs) :
 alters, front et co-front, journal, chat du système, inner, notes,
-sondages, statistiques, bloc-notes du système et fiches de proches.
+sondages, statistiques, bloc-notes du système, fiches de proches
+et amis : choix « Je suis un système / Je ne suis pas un système »,
+invitation par code ou lien, les amis invités regardent le front,
+les alters et l'inner world en lecture seule (jamais le journal,
+le chat ni le bloc-notes).
 
 Version PWA synchronisée : compte e-mail + mot de passe, code PIN à
 8 chiffres (et Face ID / empreinte si l'appareil le permet dans la
@@ -25,7 +29,8 @@ Penser à exporter en JSON pour garder une sauvegarde.
 
 ## Version
 
-- PWA Identiss v4 (synchronisée, Supabase + GitHub Pages).
+- PWA Identiss v5 (synchronisée, Supabase + GitHub Pages ; onglet
+  Amis dans la barre du bas).
 - Imports : export JSON Identiss, Simply Plural, PluralSpace
   (aperçu avant fusion).
 - Sauvegarde : export JSON régulier recommandé.
