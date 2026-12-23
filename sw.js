@@ -3,14 +3,14 @@
    La version doit suivre APP_VERSION dans app.js. */
 'use strict';
 
-const CACHE_VERSION = 'identiss-v16';
+const CACHE_VERSION = 'identiss-v17';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=16',
-  './config.js?v=16',
-  './import.js?v=16',
-  './app.js?v=16',
+  './styles.css?v=17',
+  './config.js?v=17',
+  './import.js?v=17',
+  './app.js?v=17',
   './manifest.webmanifest',
   './logo.png',
   './icon-192.png',
