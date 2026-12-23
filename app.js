@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v13';
+const APP_VERSION = 'v14';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -121,6 +121,76 @@ function normalizeState(input) {
 
 let S = emptyState();
 let route = { tab: 'accueil', view: 'home', id: null, extra: null };
+/* Sélecteur de fichiers (galerie photos / fichiers de la tablette) :
+   l'ouvrir masque la page. Sans suspension, le retour du choix déclenchait
+   le verrouillage automatique (délai 0), fermait la fenêtre en cours et
+   perdait le fichier choisi. On suspend donc l'auto-verrouillage pendant
+   le sélecteur, plus une grâce de 2 minutes après le retour. Le
+   verrouillage manuel et celui à l'ouverture ne changent pas. */
+let filePickerActive = false;
+let filePickerGraceUntil = 0;
+const FILE_PICKER_GRACE_MS = 2 * 60000;
+function markFilePickerOpened() {
+  filePickerActive = true;
+  // Plafond de sécurité si l'événement de retour n'arrive jamais.
+  filePickerGraceUntil = Date.now() + 15 * 60000;
+  saveRoute();
+}
+function markFilePickerReturned() {
+  filePickerActive = false;
+  filePickerGraceUntil = Date.now() + FILE_PICKER_GRACE_MS;
+}
+function filePickerSuspendsLock() {
+  return filePickerActive || Date.now() < filePickerGraceUntil;
+}
+function isFileInput(el) {
+  return !!(el && el.tagName === 'INPUT' && el.type === 'file');
+}
+document.addEventListener('click', (e) => {
+  if (isFileInput(e.target)) markFilePickerOpened();
+}, true);
+document.addEventListener('change', (e) => {
+  if (isFileInput(e.target)) markFilePickerReturned();
+}, true);
+document.addEventListener('cancel', (e) => {
+  if (isFileInput(e.target)) markFilePickerReturned();
+}, true);
+
+/* Route courante persistée (onglet/vue/id seulement, aucune donnée
+   sensible) : si la tablette recharge la page pendant le sélecteur de
+   fichiers, on retombe après déverrouillage sur l'onglet où elle était
+   (par ex. la Galerie) au lieu de l'Accueil. Restauration seulement si
+   elle date de moins de 30 minutes, pour ne pas rouvrir l'app le
+   lendemain sur un vieil onglet. */
+const ROUTE_KEY = 'identiss-route-v1';
+const ROUTE_TABS = ['accueil', 'alters', 'inner', 'journal', 'chat', 'amis', 'galerie', 'plus'];
+let routeRestored = false;
+function saveRoute() {
+  try {
+    localStorage.setItem(ROUTE_KEY, JSON.stringify({
+      tab: route.tab, view: route.view, id: route.id, extra: route.extra, at: Date.now()
+    }));
+  } catch (e) { /* stockage indisponible : comportement actuel */ }
+}
+function restoreRoute() {
+  if (routeRestored) return;
+  routeRestored = true;
+  if (pendingFriendCode) return; // invitation reçue : l'accueil la montre
+  try {
+    const raw = localStorage.getItem(ROUTE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || !ROUTE_TABS.includes(saved.tab)) return;
+    if (!saved.at || Date.now() - Number(saved.at) > 30 * 60000) return;
+    const clean = (v) => (typeof v === 'string' && v.length <= 80 ? v : null);
+    route = {
+      tab: saved.tab,
+      view: clean(saved.view) || 'home',
+      id: clean(saved.id),
+      extra: clean(saved.extra)
+    };
+  } catch (e) { /* route illisible : on reste sur l'accueil */ }
+}
 let session = loadJSON(LS.session);
 let demoMode = !REMOTE;
 let unlocked = false;
@@ -777,11 +847,24 @@ function fieldHtml(f) {
     return '<label class="check"><input type="checkbox" id="' + id + '" data-key="' + f.key + '"' +
       (f.value ? ' checked' : '') + '> <span>' + esc(f.label) + '</span></label>';
   } else if (f.type === 'image') {
-    control = '<input type="file" id="' + id + '" data-key="' + f.key + '" accept="image/*">' +
+    // Pas de <label> englobant : toucher l'aperçu ou la case « Retirer »
+    // ne doit pas rouvrir le sélecteur. Deux chemins explicites, même
+    // aperçu et même enregistrement : la galerie photos de l'appareil
+    // (accept image, sans capture forcée) ou ses fichiers.
+    return '<div class="field"><span>' + esc(f.label) + (f.required ? ' *' : '') + '</span>' +
+      '<div class="file-actions">' +
+      '<button type="button" class="btn btn-primary" data-file-btn="photos:' + f.key + '">📷 Choisir dans mes photos</button>' +
+      '<button type="button" class="btn btn-ghost" data-file-btn="fichiers:' + f.key + '">📁 Choisir dans mes fichiers</button>' +
+      '</div>' +
+      '<input type="file" class="file-input-hidden" id="' + id + '-photos" data-file-key="' + f.key +
+      '" data-file-source="photos" accept="image/*" aria-label="' + esc(f.label) + ' — choisir dans mes photos">' +
+      '<input type="file" class="file-input-hidden" id="' + id + '-fichiers" data-file-key="' + f.key +
+      '" data-file-source="fichiers" accept="image/*" aria-label="' + esc(f.label) + ' — choisir dans mes fichiers">' +
       '<img class="banner" data-preview="' + f.key + '" style="height:auto;max-height:260px;margin-top:.5rem" alt="Aperçu de l’image choisie" hidden>' +
       (f.value ? '<img class="banner" style="height:110px;margin-top:.5rem" src="' + esc(f.value) + '" alt="Image actuelle">' +
         '<label class="check"><input type="checkbox" data-remove="' + f.key + '"> <span>Retirer cette image</span></label>' : '') +
-      '<span class="small muted">Image compressée automatiquement avant enregistrement.</span>';
+      '<span class="small muted">Image compressée automatiquement avant enregistrement.</span>' +
+      (f.help ? '<span class="small muted">' + esc(f.help) + '</span>' : '') + '</div>';
   } else if (f.type === 'members') {
     const selected = f.value || [];
     control = memberSearchHtml('search-' + f.key) +
@@ -830,6 +913,7 @@ async function compressImage(file) {
   } finally { URL.revokeObjectURL(url); }
 }
 function openForm(title, fields, onSave, saveLabel) {
+  const chosenFiles = {};
   openModal(title,
     '<form id="generic-form" novalidate>' + fields.map(fieldHtml).join('') +
     '<p class="error" id="form-error" hidden></p>' +
@@ -843,13 +927,30 @@ function openForm(title, fields, onSave, saveLabel) {
           bindRowSearch(root, '#search-' + f.key, 'data-member-row-' + f.key);
         }
         if (f.type === 'image') {
-          const input = root.querySelector('[data-key="' + f.key + '"]');
           const preview = root.querySelector('[data-preview="' + f.key + '"]');
-          if (input && preview) input.addEventListener('change', () => {
-            const file = input.files && input.files[0];
-            if (!file) { preview.hidden = true; preview.removeAttribute('src'); return; }
-            preview.src = URL.createObjectURL(file);
-            preview.hidden = false;
+          const inputs = $$('[data-file-key="' + f.key + '"]', root);
+          inputs.forEach((input) => {
+            const btn = root.querySelector(
+              '[data-file-btn="' + input.dataset.fileSource + ':' + f.key + '"]');
+            if (btn) btn.addEventListener('click', () => {
+              markFilePickerOpened();
+              input.click();
+            });
+            input.addEventListener('change', () => {
+              const file = input.files && input.files[0];
+              if (!file) return; // annulation : on garde l'aperçu précédent
+              chosenFiles[f.key] = file;
+              // L'autre chemin repart à zéro : un seul fichier choisi.
+              inputs.forEach((other) => { if (other !== input) other.value = ''; });
+              const remove = root.querySelector('[data-remove="' + f.key + '"]');
+              if (remove) remove.checked = false;
+              if (preview) {
+                if (preview.dataset.objectUrl) URL.revokeObjectURL(preview.dataset.objectUrl);
+                preview.dataset.objectUrl = URL.createObjectURL(file);
+                preview.src = preview.dataset.objectUrl;
+                preview.hidden = false;
+              }
+            });
           });
         }
       });
@@ -865,8 +966,11 @@ function openForm(title, fields, onSave, saveLabel) {
               values[f.key] = $$('[data-members="' + f.key + '"]:checked', root).map((c) => c.value);
             } else if (f.type === 'image') {
               const remove = root.querySelector('[data-remove="' + f.key + '"]');
+              const chosen = chosenFiles[f.key] ||
+                $$('[data-file-key="' + f.key + '"]', root)
+                  .map((i) => i.files && i.files[0]).find(Boolean);
               if (remove && remove.checked) values[f.key] = '';
-              else if (el && el.files && el.files[0]) values[f.key] = await compressImage(el.files[0]);
+              else if (chosen) values[f.key] = await compressImage(chosen);
               else values[f.key] = f.value || '';
             } else if (f.type === 'infos') {
               values[f.key] = String(el.value || '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
@@ -1186,6 +1290,7 @@ async function enterApp() {
     loadCache();
   }
   applyAppearance();
+  restoreRoute();
   $('#topbar').hidden = false;
   $('#tabbar').hidden = false;
   updateSyncBadge();
@@ -1202,8 +1307,13 @@ function lockNow() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     saveDevice({ hiddenAt: Date.now() });
+    saveRoute();
     if (dirty && !demoMode) syncNow().catch(() => {});
   } else if (unlocked) {
+    // Retour du sélecteur de fichiers (photos/fichiers de la tablette) :
+    // ne pas verrouiller, sinon la fenêtre en cours se ferme et le
+    // fichier choisi est perdu. Grâce de 2 minutes après le retour.
+    if (filePickerSuspendsLock()) { markFilePickerReturned(); return; }
     const delay = Number(S.settings.lockDelay || 0);
     const hiddenAt = Number(device().hiddenAt || 0);
     if (delay === 0 || (hiddenAt && Date.now() - hiddenAt > delay * 60000)) lockNow();
@@ -1277,6 +1387,7 @@ const TABS = [
 ];
 function go(tab, view, id, extra) {
   route = { tab, view: view || 'home', id: id || null, extra: extra || null };
+  saveRoute();
   if (view !== 'search-keep') searchText = '';
   render();
   window.scrollTo({ top: 0 });
