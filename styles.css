@@ -223,3 +223,11 @@ input[type="color"]{width:100%;min-height:56px;border:2px solid var(--line);bord
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+
+/* ---------- Fond de la map de l'inner (v9) ---------- */
+.map{background-image:url("inner-map.svg");background-size:cover;background-position:center;border-color:#f9a8d4;box-shadow:0 16px 40px rgba(124,58,237,.28),inset 0 0 0 4px rgba(255,255,255,.55)}
+.map::before{content:none}
+.map::after{content:"";position:absolute;inset:0;left:0;right:0;bottom:auto;height:auto;background:linear-gradient(180deg,rgba(255,255,255,.10),transparent 30%,transparent 75%,rgba(20,83,45,.14));transform:none;pointer-events:none}
+html[data-theme="nuit"] .map{filter:brightness(.72) saturate(1.15) hue-rotate(-12deg)}
+html[data-theme="noel"] .map{border-color:#facc15;box-shadow:0 16px 40px rgba(20,83,45,.35),inset 0 0 0 4px rgba(255,255,255,.65)}
+.place-pin{background:rgba(255,255,255,.94);border-color:#fff;box-shadow:0 10px 24px rgba(76,29,149,.35)}
