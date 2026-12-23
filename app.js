@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v14';
+const APP_VERSION = 'v15';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -2628,6 +2628,82 @@ function galleryAlt(item) {
     ? 'Dessin « ' + item.title + ' » par ' + author
     : 'Dessin par ' + author;
 }
+function galleryFileName(item) {
+  const author = galleryAuthor(item).name;
+  const slug = (v) => norm(v).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  const parts = [slug(item.title), slug(author)].filter(Boolean);
+  const base = parts.length ? parts.join('-') : 'dessin-identiss';
+  const m = /^data:image\/([a-z0-9.+-]+)[;,]/i.exec(String(item.image || ''));
+  const ext = !m ? 'jpg' : (m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase().replace(/[^a-z0-9]/g, ''));
+  return base + '.' + (ext || 'jpg');
+}
+function dataUrlToBlob(dataUrl) {
+  const m = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(String(dataUrl || ''));
+  if (!m) throw new Error('image illisible');
+  const type = m[1] || 'image/jpeg';
+  let bytes;
+  if (m[2]) {
+    const bin = atob(m[3].replace(/\s/g, ''));
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } else {
+    bytes = new TextEncoder().encode(decodeURIComponent(m[3]));
+  }
+  return new Blob([bytes], { type });
+}
+function galleryManualSave(item, fileName) {
+  openModal('Enregistrer ce dessin',
+    '<img class="gallery-big" src="' + esc(item.image) + '" alt="' + esc(galleryAlt(item)) + '">' +
+    '<p><strong>Appuie longuement sur le dessin</strong>, puis choisis ' +
+    '« Enregistrer l’image » ou « Ajouter aux photos ».</p>' +
+    '<p class="small muted">Si ce choix n’apparaît pas, essaie aussi ce bouton :</p>' +
+    '<div class="actions"><a class="btn btn-primary btn-big" href="' + esc(item.image) +
+    '" download="' + esc(fileName) + '">⬇️ Télécharger ce dessin</a></div>');
+}
+async function downloadGalleryItem(item) {
+  const fileName = galleryFileName(item);
+  // La feuille de partage système masque la page comme le sélecteur de
+  // fichiers : même suspension du verrouillage automatique (v14), pour
+  // ne pas perdre l'écran en cours au retour.
+  markFilePickerOpened();
+  try {
+    let blob;
+    if (/^data:/i.test(String(item.image || ''))) blob = dataUrlToBlob(item.image);
+    else {
+      const res = await fetch(item.image);
+      if (!res.ok) throw new Error('image introuvable');
+      blob = await res.blob();
+    }
+    const type = blob.type || 'image/jpeg';
+    let file = null;
+    try { file = new File([blob], fileName, { type }); } catch (e) { file = null; }
+    if (file && navigator.share && navigator.canShare &&
+        navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: item.title || 'Dessin du système' });
+        toast('Dessin enregistré ou partagé, comme tu l’as choisi.');
+      } catch (e) {
+        if (e && e.name === 'AbortError') toast('Téléchargement annulé, rien n’a été enregistré.');
+        else galleryManualSave(item, fileName);
+      }
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast('Téléchargement lancé : regarde dans tes téléchargements ou tes fichiers.');
+  } catch (e) {
+    galleryManualSave(item, fileName);
+  } finally {
+    markFilePickerReturned();
+  }
+}
 function openGalleryItem(id) {
   const item = S.gallery.find((g) => g.id === id);
   if (!item) return;
@@ -2640,9 +2716,12 @@ function openGalleryItem(id) {
     '<div class="grow">par <strong>' + esc(author.name) + '</strong>' +
     '<br><span class="small muted">Ajouté le ' + esc(fmtDate(item.createdAt, { day: 'numeric', month: 'long', year: 'numeric' })) + '</span></div></div>' +
     '<div class="actions">' +
+    '<button class="btn btn-primary btn-big" id="gallery-download">⬇️ Télécharger ce dessin</button>' +
+    '<span class="small muted">Enregistre une copie du dessin sur cet appareil, pour le garder même si tu perds l’original.</span>' +
     (member ? '<button class="btn btn-ghost" id="gallery-author">Ouvrir la fiche de ' + esc(member.name) + '</button>' : '') +
     '<button class="btn btn-danger" id="gallery-delete">Supprimer ce dessin</button></div>',
     (root) => {
+      $('#gallery-download', root).onclick = () => downloadGalleryItem(item);
       const authorBtn = $('#gallery-author', root);
       if (authorBtn) authorBtn.onclick = () => { closeModal(); go('alters', 'member', member.id); };
       $('#gallery-delete', root).onclick = () => {
