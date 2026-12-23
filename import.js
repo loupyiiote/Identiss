@@ -490,8 +490,16 @@
     var image = str(pick(raw, ['image', 'src', 'url', 'data']));
     if (!/^data:image\//i.test(image) && !/^https?:\/\//i.test(image)) return null;
     var b = baseItem(raw, 'ga', fallbackDate);
+    var shared = str(raw.sharedImage);
+    if (!/^data:image\//i.test(shared) && !/^https?:\/\//i.test(shared)) shared = '';
+    var visible = raw.visibleToFriends;
+    if (visible == null) visible = raw.sharedWithFriends;
     return {
-      id: b.id, image: image, title: str(raw.title),
+      id: b.id, image: image, sharedImage: shared, title: str(raw.title),
+      description: str(pick(raw, ['description', 'desc'])),
+      // Visible par les amis par défaut (anciens dessins compris) ;
+      // seul un false explicite cache le dessin.
+      visibleToFriends: visible !== false,
       authorId: str(pick(raw, ['authorId', 'memberId'])) || null,
       authorName: str(raw.authorName),
       createdAt: b.createdAt, updatedAt: b.updatedAt, _src: b._src
