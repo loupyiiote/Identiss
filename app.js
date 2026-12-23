@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v11';
+const APP_VERSION = 'v12';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -771,7 +771,8 @@ function fieldHtml(f) {
     control = '<input type="' + type + '" id="' + id + '" data-key="' + f.key + '" value="' + esc(value) + '"' + req +
       ' placeholder="' + esc(f.hint || '') + '">';
   }
-  return '<label class="field" for="' + id + '"><span>' + esc(f.label) + (f.required ? ' *' : '') + '</span>' + control + '</label>';
+  return '<label class="field" for="' + id + '"><span>' + esc(f.label) + (f.required ? ' *' : '') + '</span>' + control +
+    (f.help ? '<span class="small muted">' + esc(f.help) + '</span>' : '') + '</label>';
 }
 async function compressImage(file) {
   const url = URL.createObjectURL(file);
@@ -1454,7 +1455,7 @@ function viewAlters() {
     const g = S.groups.find((x) => x.id === groupFilter);
     if (g) members = members.filter((m) => (g.memberIds || []).includes(m.id));
   }
-  members = members.filter((m) => matchesSearch([m.name, m.pronouns, m.role, m.about].join(' ')));
+  members = members.filter((m) => matchesSearch([m.name, m.pronouns, m.role, m.about, m.music].join(' ')));
   let html = pageTitle('Alters', 'Chaque alter a sa place, sa photo et ses infos.') +
     '<div class="segmented" role="group" aria-label="Vues des alters">' +
     '<button aria-pressed="true">Alters</button>' +
@@ -1500,6 +1501,9 @@ function editMember(member) {
     { key: 'pronouns', label: 'Pronoms (texte libre)', value: m.pronouns || '', hint: 'elle, il, iel, elle/iel…' },
     { key: 'role', label: 'Rôle', value: m.role || '', hint: 'Protecteur, hôte, petit, gardien…' },
     { key: 'age', label: 'Âge (facultatif)', value: m.age || '', hint: 'Âge ou tranche d’âge, comme tu veux' },
+    { key: 'music', label: '🎵 Musique représentative', value: m.music || '',
+      hint: 'Titre — Artiste, ou lien collé',
+      help: 'Écris le titre et l’artiste, ou colle un lien Spotify / YouTube / Apple Music.' },
     { key: 'color', label: 'Couleur', type: 'color', value: m.color || '#db2777' },
     { key: 'photo', label: 'Photo de profil', type: 'image', value: m.photo || '' },
     { key: 'banner', label: 'Bannière', type: 'image', value: m.banner || '' },
@@ -1515,6 +1519,14 @@ function editMember(member) {
     toast('Alter enregistré.');
   });
 }
+/* Musique représentative d'un alter : lien http(s) collé -> Écouter ;
+   simple titre/artiste -> recherche Spotify. Aucun autre schéma accepté. */
+function musicAction(value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  if (/^https?:\/\/\S+$/i.test(v)) return { href: v, label: '▶ Écouter' };
+  return { href: 'https://open.spotify.com/search/' + encodeURIComponent(v), label: '▶ Chercher sur Spotify' };
+}
 function viewMember(id) {
   const m = memberById(id);
   if (!m) { go('alters'); return; }
@@ -1529,6 +1541,13 @@ function viewMember(id) {
     '<div class="grow"><h1 style="margin:0">' + esc(m.name) + '</h1><p class="muted">' +
     esc([m.pronouns, m.role, m.age ? 'Âge : ' + m.age : ''].filter(Boolean).join(' · ') || 'Alter du système') + '</p>' +
     (m.archived ? '<span class="chip warn">Archivé</span>' : '') + '</div></div>';
+  const music = musicAction(m.music);
+  if (music) {
+    html += '<section class="card"><h2>🎵 Musique représentative</h2>' +
+      '<p style="font-size:1.1rem;overflow-wrap:anywhere">' + esc(String(m.music).trim()) + '</p>' +
+      '<a class="btn btn-primary" href="' + esc(music.href) + '" target="_blank" rel="noopener noreferrer">' +
+      esc(music.label) + '</a></section>';
+  }
   const sections = [
     ['À propos', m.about], ['Ce qui l’apaise', m.soothes], ['À éviter', m.avoid], ['Notes privées', m.privateNotes]
   ].filter(([, v]) => v);
