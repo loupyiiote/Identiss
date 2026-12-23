@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v10';
+const APP_VERSION = 'v11';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -135,10 +135,24 @@ function persistCache() {
   const ok = saveJSON(cacheKey(), { state: S, baseVersion, dirty, savedAt: nowISO() });
   if (!ok) toast('Stockage du téléphone plein : exporte une sauvegarde dans Plus.');
 }
+function isSystemPrefKey() {
+  const uidUser = session && session.user && session.user.id;
+  return 'identiss-is-system:' + (uidUser || 'demo');
+}
+function rememberIsSystem(value) {
+  try { localStorage.setItem(isSystemPrefKey(), value ? 'true' : 'false'); } catch (e) {}
+}
+function applyRememberedIsSystem() {
+  try {
+    const v = localStorage.getItem(isSystemPrefKey());
+    if (v === 'true' || v === 'false') S.settings.isSystem = (v === 'true');
+  } catch (e) {}
+}
 function loadCache() {
   const c = loadJSON(cacheKey());
   if (c && c.state) {
     S = normalizeState(c.state);
+    applyRememberedIsSystem();
     baseVersion = Number(c.baseVersion || 0);
     dirty = !!c.dirty;
     return true;
@@ -351,8 +365,20 @@ async function loadRemote() {
       syncState = 'attente';
       scheduleSync();
     }
+    try {
+      const prof = await apiFetch('/rest/v1/identiss_profiles?user_id=eq.' +
+        encodeURIComponent(userId()) + '&select=is_system');
+      if (Array.isArray(prof) && prof.length &&
+          (prof[0].is_system === true || prof[0].is_system === false)) {
+        S.settings.isSystem = prof[0].is_system;
+        rememberIsSystem(prof[0].is_system);
+      } else {
+        applyRememberedIsSystem();
+      }
+    } catch (e2) { applyRememberedIsSystem(); }
     persistCache();
   } catch (e) {
+    applyRememberedIsSystem();
     syncState = e.code === 'NETWORK' ? 'horsligne' : 'erreur';
     if (e.code === 'SESSION') throw e;
   }
@@ -1862,6 +1888,7 @@ function viewChat() {
 /* ---------- Amis : regarder le système d'un proche ---------- */
 function setIsSystem(value) {
   S.settings.isSystem = value;
+  rememberIsSystem(value);
   touch();
   render();
   toast(value
