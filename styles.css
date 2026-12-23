@@ -301,3 +301,8 @@ html[data-theme="noel"] .gallery-card{border-color:#86efac}
 @media (prefers-reduced-motion:reduce){
   .gallery-card{animation:none!important}
 }
+
+/* Choix d'image : deux gros boutons (photos / fichiers), inputs masqués. */
+.file-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin:.2rem 0}
+.file-actions .btn{flex:1 1 150px;min-height:52px}
+.file-input-hidden{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
