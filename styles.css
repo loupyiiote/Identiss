@@ -305,4 +305,6 @@ html[data-theme="noel"] .gallery-card{border-color:#86efac}
 /* Choix d'image : deux gros boutons (photos / fichiers), inputs masqués. */
 .file-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin:.2rem 0}
 .file-actions .btn{flex:1 1 150px;min-height:52px}
-.file-input-hidden{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.file-input-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;opacity:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+.file-actions .file-btn{cursor:pointer}
+.file-actions .file-btn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
