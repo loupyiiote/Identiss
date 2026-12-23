@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v21';
+const APP_VERSION = 'v22';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -208,7 +208,7 @@ let groupFilter = '';
 let statsRange = { kind: '7', from: '', to: '' };
 let calMonth = new Date(); calMonth.setDate(1);
 let deferredInstall = null;
-let amis = { loaded: false, error: '', invitations: [], access: [], sharedAccess: [], snapshots: {}, profiles: {}, trimmed: false };
+let amis = { loaded: false, error: '', myCode: null, preview: null, access: [], sharedAccess: [], snapshots: {}, profiles: {}, trimmed: false };
 let notifBox = { loaded: false, loading: false, error: '', items: [], unread: 0, lastCountAt: 0 };
 let pendingFriendCode = '';
 try { pendingFriendCode = localStorage.getItem('identiss-ami-code') || ''; } catch (e) {}
@@ -346,7 +346,7 @@ function friendlyError(status, payload) {
   else if (/email_address_invalid|invalid.*email|validation_failed/i.test(both)) msg = 'Cette adresse e-mail semble incomplète ou invalide. Vérifie-la, puis réessaie.';
   else if (/signup_disabled|signups? (are )?disabled/i.test(both)) msg = 'Les nouvelles inscriptions sont fermées pour l’instant. Réessaie plus tard.';
   else if (status === 401 || status === 403) msg = 'Ta session a expiré. Reconnecte-toi pour continuer.';
-  else if (/invitation/i.test(raw) && raw.length < 220) msg = raw;
+  else if (/invitation|code ami/i.test(raw) && raw.length < 220) msg = raw;
   else if (status === 404) msg = 'La table Identiss est introuvable côté serveur : le schéma SQL n’a peut-être pas encore été appliqué.';
   else if (status >= 500) msg = 'Le serveur d’Identiss a un souci temporaire. Tes données ne sont pas perdues : réessaie dans quelques minutes.';
   const e = new Error(msg); e.status = status; return e;
@@ -1554,7 +1554,7 @@ function viewNotifications() {
   if (notifBox.error) html += '<p class="error" role="alert">' + esc(notifBox.error) + '</p>';
   if (!notifBox.items.length) {
     html += emptyHtml('🔔', 'Aucune notification pour l’instant',
-      'Quand un ami acceptera ton invitation, ou quand le front d’un système que tu regardes changera, tu le verras ici.');
+      'Quand un ami utilisera ton code ami, ou quand le front d’un système que tu regardes changera, tu le verras ici.');
   } else {
     if (notifBox.unread) {
       html += '<div class="actions"><button class="btn btn-primary" id="notif-read-all">' +
@@ -1678,13 +1678,13 @@ function viewHome() {
       '<button class="btn btn-primary btn-big" id="home-amis">Voir les systèmes de mes amis</button></section>';
   } else {
     html += '<section class="card"><h2>🤝 Amis</h2>' +
-      '<p>Invite un proche avec un code ou un lien : il pourra regarder ton front, tes alters, ton inner world et les dessins de ta galerie que tu montres, sans rien modifier.</p>' +
+      '<p>Donne ton code ami attitré à un proche : il pourra regarder ton front, tes alters, ton inner world et les dessins de ta galerie que tu montres, sans rien modifier.</p>' +
       '<button class="btn btn-primary btn-big" id="home-amis">Ouvrir Amis</button></section>';
   }
   if (pendingFriendCode) {
-    html += '<section class="card"><h2>💌 Invitation reçue</h2>' +
+    html += '<section class="card"><h2>💌 Code ami reçu</h2>' +
       '<p>Un système t’invite à regarder son front, ses alters, son inner world et sa galerie.</p>' +
-      '<button class="btn btn-green btn-big" id="home-ami-accept">Voir l’invitation dans Amis</button></section>';
+      '<button class="btn btn-green btn-big" id="home-ami-accept">Voir ce code dans Amis</button></section>';
   }
 
   html += '<section class="front-bubble" aria-label="Qui front maintenant">';
@@ -2539,15 +2539,14 @@ async function loadAmis() {
   amis.error = '';
   if (demoMode) { amis.loaded = true; return; }
   const me = encodeURIComponent(userId());
-  const [invitations, access, sharedAccess] = await Promise.all([
-    apiFetch('/rest/v1/identiss_friend_invitations?owner_id=eq.' + me +
-      '&select=id,code,created_at,expires_at,used_at,revoked_at&order=created_at.desc'),
+  const [myCode, access, sharedAccess] = await Promise.all([
+    apiFetch('/rest/v1/rpc/identiss_my_friend_code', { method: 'POST', body: {} }),
     apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' + me +
       '&select=owner_id,friend_id,created_at&order=created_at.desc'),
     apiFetch('/rest/v1/identiss_friend_access?friend_id=eq.' + me +
       '&select=owner_id,friend_id,created_at&order=created_at.desc')
   ]);
-  amis.invitations = Array.isArray(invitations) ? invitations : [];
+  amis.myCode = myCode && myCode.code ? myCode : null;
   amis.access = Array.isArray(access) ? access : [];
   amis.sharedAccess = Array.isArray(sharedAccess) ? sharedAccess : [];
   const ownerIds = amis.sharedAccess.map((a) => a.owner_id);
@@ -2570,11 +2569,8 @@ async function loadAmis() {
 function friendInviteLink(code) {
   return location.origin + location.pathname + '?ami=' + encodeURIComponent(code);
 }
-function makeInviteCode() {
-  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes).map((b) => alphabet[b % alphabet.length]).join('');
+function cleanFriendCode(code) {
+  return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 function sharedAlterById(data, id) {
   return (data.alters || []).find((a) => a.id === id) || null;
@@ -2753,7 +2749,7 @@ function viewSharedSystem(ownerId) {
   });
   $('#amis-leave').onclick = () => {
     confirmModal('Quitter ce système ?',
-      'Tu ne pourras plus regarder son front, ses alters, son inner world ni sa galerie, sauf si on t’invite à nouveau.',
+      'Tu ne pourras plus regarder son front, ses alters, son inner world ni sa galerie, sauf si tu réutilises son code ami.',
       'Oui, quitter', async () => {
         try {
           await apiFetch('/rest/v1/identiss_friend_access?owner_id=eq.' +
@@ -2775,7 +2771,7 @@ function viewAmis() {
   if (demoMode) {
     html += '<section class="card"><h2>🧪 Mode démo local</h2>' +
       '<p>Les amis entre téléphones ont besoin du compte synchronisé. Dans la vraie Identiss, ' +
-      'tu inviteras un proche avec un code ou un lien, et il regardera ton système en lecture seule.</p></section>';
+      'tu donneras ton code ami attitré à tes proches, et ils regarderont ton système en lecture seule.</p></section>';
     $('#screen').innerHTML = html;
     return;
   }
@@ -2788,10 +2784,24 @@ function viewAmis() {
   }
   if (amis.error) html += '<p class="error" role="alert">' + esc(amis.error) + '</p>';
 
-  if (pendingFriendCode) {
-    html += '<section class="card"><h2>💌 Invitation reçue</h2>' +
+  if (amis.preview) {
+    html += '<section class="card"><h2>💌 Code ami reçu</h2>' +
+      (amis.preview.already_friend
+        ? '<p>Tu peux déjà regarder le système de <strong>' + esc(amis.preview.system_name) +
+          '</strong> 🌸 Il est dans « Systèmes partagés avec moi », ci-dessous.</p>'
+        : '<p>Ce code te donne accès, en lecture seule, au système de <strong>' +
+          esc(amis.preview.system_name) + '</strong> : son front, ses alters, ' +
+          'son inner world et les dessins de sa galerie qu’il montre.</p>') +
+      '<div class="actions">' +
+      (amis.preview.already_friend
+        ? ''
+        : '<button class="btn btn-green" id="amis-accept-preview">Accepter et regarder ce système</button>') +
+      '<button class="btn btn-ghost" id="amis-dismiss-preview">' +
+      (amis.preview.already_friend ? 'D’accord' : 'Pas maintenant') + '</button></div></section>';
+  } else if (pendingFriendCode) {
+    html += '<section class="card"><h2>💌 Code ami reçu</h2>' +
       '<p>Un système t’invite à regarder son front, ses alters, son inner world et sa galerie.</p>' +
-      '<div class="actions"><button class="btn btn-green" id="amis-accept-pending">Accepter l’invitation</button>' +
+      '<div class="actions"><button class="btn btn-green" id="amis-preview-pending">Voir à quel système ce code donne accès</button>' +
       '<button class="btn btn-ghost" id="amis-dismiss-pending">Pas maintenant</button></div></section>';
   }
 
@@ -2810,31 +2820,38 @@ function viewAmis() {
   }
 
   if (isSys === true) {
-    const now = Date.now();
-    const pending = amis.invitations.filter((i) =>
-      !i.used_at && !i.revoked_at && new Date(i.expires_at).getTime() > now);
-    html += '<section class="card"><h2>Inviter un proche</h2>' +
-      '<p>Crée une invitation, puis envoie le <strong>code</strong> ou le <strong>lien</strong> à ton proche. ' +
-      'Chaque invitation vaut 7 jours, sert une fois, et tu peux l’annuler. ' +
-      'Ton proche verra ton front, tes alters, ton inner world et les dessins de ta galerie que tu montres — jamais ton journal, ton chat ni ton bloc-notes.</p>' +
-      '<button class="btn btn-primary btn-big" id="amis-invite-new">Créer une invitation</button>' +
+    const myCode = amis.myCode;
+    const codeLink = myCode ? friendInviteLink(myCode.code) : '';
+    html += '<section class="card"><h2>🤝 Mon code ami</h2>' +
+      '<p>C’est <strong>ton code attitré</strong> : il ne change pas et tu peux le donner ' +
+      'à plusieurs proches, sans en régénérer un à chaque fois. Avec ce code, un proche ' +
+      'verra ton front, tes alters, ton inner world et les dessins de ta galerie que tu ' +
+      'montres — jamais ton journal, ton chat, tes notes, ton bloc-notes, ta musique ni tes dates.</p>' +
+      (myCode
+        ? '<p class="friend-code" aria-label="Ton code ami : ' + esc(myCode.code) + '">' +
+          esc(myCode.code) + '</p>' +
+          '<p>' + (myCode.is_active
+            ? '<span class="chip on">✅ Code actif</span>'
+            : '<span class="chip warn">⏸️ Code désactivé : personne ne peut l’utiliser</span>') + '</p>' +
+          '<p class="error" role="note">⚠️ Ne donne ton code qu’aux personnes de confiance : ' +
+          'toute personne qui l’a peut demander l’accès à ton système. Si ton code a circulé ' +
+          'trop loin, change-le ou désactive-le ci-dessous.</p>' +
+          '<div class="actions">' +
+          '<button class="btn btn-primary" data-amis-copy="' + esc(myCode.code) + '">Copier le code</button>' +
+          '<button class="btn btn-ghost" data-amis-copy="' + esc(codeLink) + '">Copier le lien</button>' +
+          '<button class="btn btn-green" data-amis-share="' + esc(codeLink) + '">Partager le lien</button>' +
+          '</div>' +
+          '<div class="actions">' +
+          '<button class="btn ' + (myCode.is_active ? 'btn-ghost' : 'btn-green') +
+          '" id="amis-code-toggle">' +
+          (myCode.is_active ? '⏸️ Désactiver mon code' : '▶️ Activer mon code') + '</button>' +
+          '<button class="btn btn-danger" id="amis-code-regenerate">🔄 Changer mon code</button>' +
+          '</div>'
+        : '<p class="error" role="alert">Ton code ami n’a pas pu être chargé. Ferme et rouvre Identiss, puis reviens ici.</p>') +
       '<button class="btn btn-ghost btn-big" id="amis-publish">Mettre à jour ce que voient mes amis</button>' +
       (amis.trimmed
         ? '<p class="muted small">Tes images sont lourdes : pour les amis, certaines bannières ou photos sont allégées. Tes données complètes restent intactes ici.</p>'
         : '') +
-      (pending.length
-        ? '<h3>Invitations en attente</h3><div class="list">' + pending.map((i) => {
-            const link = friendInviteLink(i.code);
-            return '<article class="card soft"><p>Code : <strong style="font-size:1.25rem;letter-spacing:.08em">' +
-              esc(i.code) + '</strong><br><span class="muted">Expire le ' + esc(fmtDate(i.expires_at)) + '</span></p>' +
-              '<div class="actions">' +
-              '<button class="btn btn-ghost btn-small" data-amis-copy="' + esc(i.code) + '">Copier le code</button>' +
-              '<button class="btn btn-ghost btn-small" data-amis-copy="' + esc(link) + '">Copier le lien</button>' +
-              '<button class="btn btn-green btn-small" data-amis-share="' + esc(link) + '">Partager le lien</button>' +
-              '<button class="btn btn-danger btn-small" data-amis-revoke="' + esc(i.id) + '">Annuler</button>' +
-              '</div></article>';
-          }).join('') + '</div>'
-        : '<p class="muted">Aucune invitation en attente.</p>') +
       '<h3>Amis qui peuvent regarder ton système</h3>' +
       (amis.access.length
         ? [['🌸 Amis systèmes', true], ['🤝 Amis non-systèmes', false],
@@ -2856,7 +2873,7 @@ function viewAmis() {
                   '">Retirer l’accès</button></div></article>';
               }).join('') + '</div>';
           }).join('')
-        : '<p class="muted">Personne pour l’instant. Crée une invitation pour ajouter un proche.</p>') +
+        : '<p class="muted">Personne pour l’instant. Donne ton code ami à un proche pour l’ajouter.</p>') +
       '</section>';
   } else if (isSys === false) {
     html += '<section class="card"><h2>Tu n’es pas un système</h2>' +
@@ -2865,13 +2882,13 @@ function viewAmis() {
   }
 
   html += '<section class="card"><h2>Systèmes partagés avec moi</h2>' +
-    '<label class="field"><span>Code d’invitation reçu</span>' +
+    '<label class="field"><span>Code ami reçu</span>' +
     '<input type="text" id="amis-join-code" autocomplete="off" autocapitalize="characters" ' +
-    'placeholder="Par exemple ABCD2345" value="' + esc(pendingFriendCode || '') + '"></label>' +
-    '<button class="btn btn-primary btn-big" id="amis-join">Rejoindre avec ce code</button>';
+    'placeholder="Par exemple ABCD-2345-EFGH" value="' + esc(pendingFriendCode || '') + '"></label>' +
+    '<button class="btn btn-primary btn-big" id="amis-join">Voir à quel système ce code donne accès</button>';
   if (!amis.sharedAccess.length) {
     html += '<p class="muted">Aucun système partagé avec toi pour l’instant. ' +
-      'Quand un proche t’enverra un code ou un lien, son système apparaîtra ici.</p>';
+      'Quand un proche te donnera son code ami ou son lien, son système apparaîtra ici.</p>';
   } else {
     html += '<div class="list">' + amis.sharedAccess.map((a) => {
       const row = amis.snapshots[a.owner_id];
@@ -2898,25 +2915,62 @@ function viewAmis() {
 
   $('#screen').innerHTML = html;
 
-  async function acceptCode(code) {
-    const clean = String(code || '').trim().toUpperCase();
-    if (!clean) { toast('Écris le code d’invitation reçu.'); return; }
+  async function previewCode(code) {
+    const clean = cleanFriendCode(code);
+    if (!clean) { toast('Écris le code ami reçu.'); return; }
     try {
-      await apiFetch('/rest/v1/rpc/accept_identiss_friend_invitation', {
+      const result = await apiFetch('/rest/v1/rpc/identiss_preview_friend_code', {
+        method: 'POST',
+        body: { p_code: clean }
+      });
+      if (result && result.ok === false) throw new Error(result.error);
+      amis.preview = {
+        code: clean,
+        owner_id: result.owner_id,
+        system_name: result.system_name || 'Un système',
+        already_friend: !!result.already_friend
+      };
+      render();
+      if (amis.preview.already_friend) {
+        toast('Tu peux déjà regarder ce système 🌸');
+      }
+    } catch (e) {
+      amis.preview = null;
+      toast(e.message || 'Ce code ami ne fonctionne pas pour l’instant.');
+    }
+  }
+  async function acceptCode(code) {
+    const clean = cleanFriendCode(code);
+    if (!clean) { toast('Écris le code ami reçu.'); return; }
+    try {
+      const result = await apiFetch('/rest/v1/rpc/accept_identiss_friend_invitation', {
         method: 'POST',
         body: { p_code: clean, p_display_name: S.settings.displayName || '' }
       });
+      if (result && result.ok === false) throw new Error(result.error);
       pendingFriendCode = '';
+      amis.preview = null;
       try { localStorage.removeItem('identiss-ami-code'); } catch (e) {}
       amis.loaded = false;
       render();
-      toast('Invitation acceptée : bienvenue chez ton proche !');
+      toast(result && result.already_friend
+        ? 'Tu peux déjà regarder ce système 🌸'
+        : 'C’est fait : bienvenue chez ton proche !');
     } catch (e) {
-      toast(e.message || 'Invitation impossible pour l’instant.');
+      toast(e.message || 'Ce code ami ne fonctionne pas pour l’instant.');
     }
   }
-  const acceptPending = $('#amis-accept-pending');
-  if (acceptPending) acceptPending.onclick = () => acceptCode(pendingFriendCode);
+  const previewPending = $('#amis-preview-pending');
+  if (previewPending) previewPending.onclick = () => previewCode(pendingFriendCode);
+  const acceptPreview = $('#amis-accept-preview');
+  if (acceptPreview) acceptPreview.onclick = () => acceptCode(amis.preview && amis.preview.code);
+  const dismissPreview = $('#amis-dismiss-preview');
+  if (dismissPreview) dismissPreview.onclick = () => {
+    amis.preview = null;
+    pendingFriendCode = '';
+    try { localStorage.removeItem('identiss-ami-code'); } catch (e) {}
+    render();
+  };
   const dismissPending = $('#amis-dismiss-pending');
   if (dismissPending) dismissPending.onclick = () => {
     pendingFriendCode = '';
@@ -2934,18 +2988,35 @@ function viewAmis() {
   if (isBtn) isBtn.onclick = () => setIsSystem(true);
   const notBtn = $('#amis-not-system');
   if (notBtn) notBtn.onclick = () => setIsSystem(false);
-  const inviteNew = $('#amis-invite-new');
-  if (inviteNew) inviteNew.onclick = async () => {
+  const codeToggle = $('#amis-code-toggle');
+  if (codeToggle) codeToggle.onclick = async () => {
+    const nextActive = !(amis.myCode && amis.myCode.is_active);
     try {
-      await publishSnapshot(true);
-      await apiFetch('/rest/v1/identiss_friend_invitations', {
-        method: 'POST', prefer: 'return=minimal',
-        body: { owner_id: userId(), code: makeInviteCode() }
+      amis.myCode = await apiFetch('/rest/v1/rpc/identiss_set_friend_code_active', {
+        method: 'POST',
+        body: { p_active: nextActive }
       });
-      amis.loaded = false;
       render();
-      toast('Invitation créée : envoie le code ou le lien à ton proche.');
-    } catch (e) { toast(e.message || 'Invitation impossible pour l’instant.'); }
+      toast(nextActive
+        ? 'Ton code ami est actif : tes proches peuvent l’utiliser.'
+        : 'Ton code ami est désactivé : personne ne peut plus l’utiliser. Tes amis déjà acceptés gardent leur accès.');
+    } catch (e) { toast(e.message || 'Réglage impossible pour l’instant.'); }
+  };
+  const codeRegenerate = $('#amis-code-regenerate');
+  if (codeRegenerate) codeRegenerate.onclick = () => {
+    confirmModal('Changer ton code ami ?',
+      'Tu recevras un nouveau code attitré, et l’ancien cessera immédiatement de fonctionner. ' +
+      'Tes amis déjà acceptés garderont leur accès, sans rien à refaire.',
+      'Oui, changer mon code', async () => {
+        try {
+          amis.myCode = await apiFetch('/rest/v1/rpc/identiss_regenerate_friend_code', {
+            method: 'POST',
+            body: {}
+          });
+          render();
+          toast('Nouveau code ami créé : l’ancien ne fonctionne plus.');
+        } catch (e) { toast(e.message || 'Changement impossible pour l’instant.'); }
+      });
   };
   const publishBtn = $('#amis-publish');
   if (publishBtn) publishBtn.onclick = async () => {
@@ -2965,8 +3036,8 @@ function viewAmis() {
       if (navigator.share) {
         try {
           await navigator.share({
-            title: 'Invitation Identiss',
-            text: 'Je t’invite à regarder mon système dans Identiss : ' + link,
+            title: 'Mon code ami Identiss',
+            text: 'Voici mon code ami pour regarder mon système dans Identiss : ' + link,
             url: link
           });
         } catch (e) { /* partage annulé */ }
@@ -2974,16 +3045,6 @@ function viewAmis() {
         try { await navigator.clipboard.writeText(link); toast('Lien copié.'); }
         catch (e) { toast(link); }
       }
-    };
-  });
-  $$('[data-amis-revoke]').forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await apiFetch('/rest/v1/identiss_friend_invitations?id=eq.' +
-          encodeURIComponent(b.dataset.amisRevoke),
-          { method: 'PATCH', prefer: 'return=minimal', body: { revoked_at: nowISO() } });
-        amis.loaded = false; render(); toast('Invitation annulée.');
-      } catch (e) { toast(e.message); }
     };
   });
   $$('[data-amis-remove]').forEach((b) => {
@@ -3001,7 +3062,7 @@ function viewAmis() {
         });
     };
   });
-  $('#amis-join').onclick = () => acceptCode($('#amis-join-code').value);
+  $('#amis-join').onclick = () => previewCode($('#amis-join-code').value);
   $$('[data-amis-open]').forEach((b) => {
     b.onclick = () => go('amis', 'shared', b.dataset.amisOpen);
   });
