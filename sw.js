@@ -3,14 +3,14 @@
    La version doit suivre APP_VERSION dans app.js. */
 'use strict';
 
-const CACHE_VERSION = 'identiss-v9';
+const CACHE_VERSION = 'identiss-v10';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=9',
-  './config.js?v=9',
-  './import.js?v=9',
-  './app.js?v=9',
+  './styles.css?v=10',
+  './config.js?v=10',
+  './import.js?v=10',
+  './app.js?v=10',
   './manifest.webmanifest',
   './logo.png',
   './icon-192.png',
@@ -18,7 +18,7 @@ const APP_SHELL = [
   './icon-maskable-512.png',
   './apple-touch-icon.png',
   './favicon.png',
-  './inner-map.svg'
+  './inner-map.jpg'
 ];
 
 self.addEventListener('install', (event) => {
