@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v18';
+const APP_VERSION = 'v19';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -330,6 +330,24 @@ function friendlyError(status, payload) {
   else if (/invitation/i.test(raw) && raw.length < 220) msg = raw;
   else if (status === 404) msg = 'La table Identiss est introuvable côté serveur : le schéma SQL n’a peut-être pas encore été appliqué.';
   const e = new Error(msg); e.status = status; return e;
+}
+/* Adresse de retour après confirmation e-mail / mot de passe oublié.
+   Dérivée de l'adresse réellement ouverte, casse comprise : GitHub Pages
+   distingue /Identiss/ (l'application) de /identiss/ (erreur 404).
+   Sans cette adresse explicite, le lien de confirmation dépendait du
+   seul réglage par défaut côté serveur. */
+function authRedirectUrl() {
+  try {
+    if (!/^https?:$/.test(location.protocol)) return '';
+    let path = location.pathname || '/';
+    if (/\/index\.html?$/i.test(path)) path = path.replace(/index\.html?$/i, '');
+    if (!path.endsWith('/')) path += '/';
+    return location.origin + path;
+  } catch (e) { return ''; }
+}
+function authPathWithRedirect(path) {
+  const back = authRedirectUrl();
+  return back ? path + '?redirect_to=' + encodeURIComponent(back) : path;
 }
 async function parseRes(res) {
   const text = await res.text();
@@ -1111,7 +1129,7 @@ function renderAuth(mode) {
       err.textContent = 'Indique d’abord ton adresse e-mail ci-dessus.'; err.hidden = false; return;
     }
     try {
-      await authFetch('/auth/v1/recover', { body: { email } });
+      await authFetch(authPathWithRedirect('/auth/v1/recover'), { body: { email } });
       info.textContent = 'Si un compte existe avec cette adresse, un e-mail de réinitialisation vient de partir. Vérifie aussi les courriers indésirables.';
       info.hidden = false;
     } catch (e) { err.textContent = e.message; err.hidden = false; }
@@ -1127,7 +1145,7 @@ function renderAuth(mode) {
       if (pw.length < 8) throw new Error('Choisis un mot de passe d’au moins 8 caractères.');
       if (signup) {
         if (pw !== $('#auth-pw2').value) throw new Error('Les deux mots de passe ne sont pas identiques.');
-        const data = await authFetch('/auth/v1/signup', { body: { email, password: pw } });
+        const data = await authFetch(authPathWithRedirect('/auth/v1/signup'), { body: { email, password: pw } });
         const sess = sessionFrom(data);
         if (!sess) {
           info.textContent = 'Compte créé. Vérifie ta boîte e-mail pour le confirmer, puis connecte-toi.';
@@ -4055,10 +4073,28 @@ function renderPasswordReset() {
   });
 }
 async function handleAuthHash() {
-  if (!location.hash || location.hash.length < 2) return false;
-  const params = new URLSearchParams(location.hash.slice(1));
+  const params = new URLSearchParams(
+    location.hash && location.hash.length > 1 ? location.hash.slice(1) : '');
+  const searchParams = new URLSearchParams(location.search || '');
   const accessToken = params.get('access_token');
-  if (!accessToken) return false;
+  if (!accessToken) {
+    /* Lien de confirmation déjà utilisé ou expiré : le serveur renvoie
+       ici avec une erreur dans l'adresse. On accueille la personne sur
+       l'écran de connexion avec une explication, jamais une page 404. */
+    const authError = params.get('error_code') || params.get('error') ||
+      searchParams.get('error_code') || searchParams.get('error');
+    if (!authError) return false;
+    history.replaceState(null, '', location.pathname);
+    renderAuth('login');
+    const info = $('#auth-info');
+    if (info) {
+      info.textContent = 'Ce lien de confirmation a déjà été utilisé ou a expiré. ' +
+        'Si ton compte est déjà créé, connecte-toi simplement ci-dessous. ' +
+        'Sinon, crée ton compte ou utilise « Mot de passe oublié ? » pour recevoir un nouveau lien.';
+      info.hidden = false;
+    }
+    return true;
+  }
   const type = params.get('type') || '';
   setSession({
     access_token: accessToken,
