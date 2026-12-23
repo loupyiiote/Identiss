@@ -231,3 +231,54 @@ input[type="color"]{width:100%;min-height:56px;border:2px solid var(--line);bord
 html[data-theme="nuit"] .map{filter:brightness(.72) saturate(1.15) hue-rotate(-12deg)}
 html[data-theme="noel"] .map{border-color:#facc15;box-shadow:0 16px 40px rgba(20,83,45,.35),inset 0 0 0 4px rgba(255,255,255,.65)}
 .place-pin{background:rgba(255,255,255,.94);border-color:#fff;box-shadow:0 10px 24px rgba(76,29,149,.35)}
+
+/* ---------- Animations renforcées + fond inner adulte (v10) ---------- */
+.map{background-image:url("inner-map.jpg");border-color:#c4b5fd;box-shadow:0 18px 44px rgba(76,29,149,.38),inset 0 0 0 3px rgba(255,255,255,.5)}
+html[data-theme="nuit"] .map{filter:brightness(.62) saturate(1.2) hue-rotate(-14deg)}
+@keyframes cardInBig{0%{opacity:0;transform:translateY(34px) scale(.94) rotate(-.6deg)}60%{opacity:1;transform:translateY(-5px) scale(1.015) rotate(.3deg)}100%{opacity:1;transform:none}}
+.screen>.card,.screen>.front-bubble,.screen>.empty{animation:cardInBig .65s cubic-bezier(.22,1.25,.36,1) both}
+.screen>.card:nth-child(2){animation-delay:.08s}.screen>.card:nth-child(3){animation-delay:.16s}
+.screen>.card:nth-child(4){animation-delay:.24s}.screen>.card:nth-child(5){animation-delay:.32s}
+.screen>.card:nth-child(6){animation-delay:.4s}.screen>.card:nth-child(n+7){animation-delay:.48s}
+@keyframes floatyBig{0%,100%{transform:translateY(0) rotate(-1.6deg) scale(1)}50%{transform:translateY(-16px) rotate(1.6deg) scale(1.03)}}
+.hero-logo{animation:floatyBig 3.6s ease-in-out infinite}
+@keyframes joyeuxBig{0%,100%{transform:rotate(-2.4deg) scale(1)}50%{transform:rotate(2.4deg) scale(1.09)}}
+.joyeux{animation:joyeuxBig 2.4s ease-in-out infinite}
+.noel-scene{animation:floatyBig 3s ease-in-out infinite}
+@keyframes frontGlowBig{0%,100%{box-shadow:0 12px 30px rgba(219,39,119,.22);transform:scale(1)}50%{box-shadow:0 20px 52px rgba(219,39,119,.48);transform:scale(1.018)}}
+.front-bubble{animation:cardInBig .65s cubic-bezier(.22,1.25,.36,1) both,frontGlowBig 2.6s ease-in-out .7s infinite}
+@keyframes avatarBobBig{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-9px) rotate(2deg)}}
+.front-bubble .avatar{animation:avatarBobBig 2s ease-in-out infinite}
+.btn:active{transform:scale(.88) rotate(-1deg)}
+.tab:active{transform:scale(.82)}
+@keyframes tabPopBig{0%{transform:scale(.4) translateY(8px) rotate(-14deg)}55%{transform:scale(1.55) translateY(-7px) rotate(8deg)}100%{transform:scale(1.22)}}
+.tab[aria-current="page"] .tab-icon{animation:tabPopBig .55s cubic-bezier(.34,1.56,.64,1) both}
+@keyframes modalUpBig{0%{opacity:0;transform:translateY(90px) scale(.94)}60%{opacity:1;transform:translateY(-8px) scale(1.01)}100%{opacity:1;transform:none}}
+.modal{animation:modalUpBig .48s cubic-bezier(.22,1.25,.36,1) both}
+@keyframes toastPopBig{0%{opacity:0;transform:translateX(-50%) translateY(34px) scale(.8) rotate(-3deg)}55%{opacity:1;transform:translateX(-50%) translateY(-8px) scale(1.08) rotate(2deg)}100%{opacity:1;transform:translateX(-50%)}}
+.toast{animation:toastPopBig .55s cubic-bezier(.34,1.56,.64,1) both}
+@keyframes bubbleInBig{0%{opacity:0;transform:translateY(22px) scale(.9)}60%{opacity:1;transform:translateY(-3px) scale(1.02)}100%{opacity:1;transform:none}}
+.bubble{animation:bubbleInBig .45s cubic-bezier(.22,1.25,.36,1) both}
+@keyframes pinBobBig{0%,100%{transform:translate(-50%,-50%) translateY(0) rotate(-2deg)}50%{transform:translate(-50%,-50%) translateY(-11px) rotate(2deg)}}
+.place-pin{animation:pinBobBig 2.4s ease-in-out infinite}
+.pin-pad button:active{transform:scale(.82) rotate(-3deg)}
+@keyframes chipPopBig{0%{opacity:0;transform:scale(.55) rotate(-8deg)}60%{opacity:1;transform:scale(1.18) rotate(3deg)}100%{opacity:1;transform:scale(1)}}
+.chip{animation:chipPopBig .42s cubic-bezier(.34,1.56,.64,1) both}
+@keyframes kenBurns{from{transform:scale(1) translateY(0)}to{transform:scale(1.12) translateY(-8px)}}
+.banner{animation:kenBurns 9s ease-in-out infinite alternate}
+@keyframes rowIn{from{opacity:0;transform:translateX(-22px)}to{opacity:1;transform:none}}
+.list>.card{animation:rowIn .5s cubic-bezier(.22,1.15,.36,1) both}
+.list>.card:nth-child(2){animation-delay:.06s}.list>.card:nth-child(3){animation-delay:.12s}
+.list>.card:nth-child(4){animation-delay:.18s}.list>.card:nth-child(5){animation-delay:.24s}
+.list>.card:nth-child(n+6){animation-delay:.3s}
+.segmented button{transition:transform .18s cubic-bezier(.34,1.56,.64,1),background .18s ease}
+.segmented button:active{transform:scale(.88)}
+@keyframes twinkleBig{from{opacity:.3;transform:scale(.65)}to{opacity:1;transform:scale(1.35)}}
+.garland i{animation:twinkleBig 1.1s ease-in-out infinite alternate}
+@keyframes syncPulseBig{0%,100%{transform:scale(1) rotate(-1deg)}50%{transform:scale(1.13) rotate(1deg)}}
+.sync-badge{animation:syncPulseBig 2s ease-in-out infinite}
+@keyframes emptyFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+.empty .big{display:inline-block;animation:emptyFloat 2.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
