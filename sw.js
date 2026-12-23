@@ -3,14 +3,14 @@
    La version doit suivre APP_VERSION dans app.js. */
 'use strict';
 
-const CACHE_VERSION = 'identiss-v17';
+const CACHE_VERSION = 'identiss-v18';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=17',
-  './config.js?v=17',
-  './import.js?v=17',
-  './app.js?v=17',
+  './styles.css?v=18',
+  './config.js?v=18',
+  './import.js?v=18',
+  './app.js?v=18',
   './manifest.webmanifest',
   './logo.png',
   './icon-192.png',
@@ -61,5 +61,35 @@ self.addEventListener('fetch', (event) => {
         return new Response('', { status: 504, statusText: 'Hors ligne' });
       })
     )
+  );
+});
+
+/* Notifications push : nouvelles inscriptions, pour la créatrice
+   uniquement (réglage dans Plus > Paramètres, compte administratrice). */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) { data = {}; }
+  const title = data.title || 'Identiss';
+  const options = {
+    body: data.body || '',
+    icon: './icon-192.png',
+    badge: './icon-192.png',
+    tag: data.tag || 'identiss-notification',
+    data: { url: data.url || './index.html' }
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || './index.html';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) return client.focus();
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(target);
+      return undefined;
+    })
   );
 });
