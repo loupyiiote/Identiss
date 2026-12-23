@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v16';
+const APP_VERSION = 'v17';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -1531,6 +1531,7 @@ function viewHome() {
 
   html += '<div class="actions"><button class="btn btn-green" id="home-bloc">📌 Bloc-notes du système</button>' +
     '<button class="btn btn-ghost" id="home-gallery">🖼️ Galerie du système</button>' +
+    '<button class="btn btn-ghost" id="home-playlist">🎧 Playlist du système</button>' +
     '<button class="btn btn-ghost" id="home-inner">🗺️ Voir l’inner</button></div>';
 
   const activity = activityItems(8);
@@ -1584,6 +1585,7 @@ function viewHome() {
   });
   $('#home-bloc').onclick = () => go('plus', 'blocnotes');
   $('#home-gallery').onclick = () => go('galerie');
+  $('#home-playlist').onclick = () => go('alters', 'playlist');
   $('#home-inner').onclick = () => go('inner');
 }
 function openFrontPicker() {
@@ -1651,6 +1653,7 @@ function openFrontPicker() {
 
 /* ---------- Alters, groupes, liens ---------- */
 function viewAlters() {
+  if (route.view === 'playlist') return viewPlaylist();
   if (route.view === 'member') return viewMember(route.id);
   if (route.view === 'groups') return viewGroups();
   if (route.view === 'links') return viewLinks();
@@ -1672,7 +1675,8 @@ function viewAlters() {
       S.groups.map((g) => '<option value="' + esc(g.id) + '"' + (groupFilter === g.id ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('') +
       '</select></label>';
   }
-  html += '<button class="btn btn-primary btn-big" id="member-new">+ Créer un alter</button>';
+  html += '<div class="actions"><button class="btn btn-primary" id="member-new">+ Créer un alter</button>' +
+    '<button class="btn btn-ghost" id="alt-playlist">🎧 Playlist du système</button></div>';
   if (!S.members.length) {
     html += emptyHtml('🌸', 'Aucun alter pour l’instant',
       'Crée ton premier alter : un nom suffit, tout le reste est facultatif.',
@@ -1694,6 +1698,7 @@ function viewAlters() {
   const gf = $('#group-filter');
   if (gf) gf.onchange = () => { groupFilter = gf.value; render(); };
   $('#member-new').onclick = () => editMember(null);
+  $('#alt-playlist').onclick = () => go('alters', 'playlist');
   const emptyBtn = $('#member-new-empty');
   if (emptyBtn) emptyBtn.onclick = () => editMember(null);
   $$('[data-open-member]').forEach((b) => { b.onclick = () => go('alters', 'member', b.dataset.openMember); });
@@ -1734,6 +1739,76 @@ function musicAction(value) {
   if (!v) return null;
   if (/^https?:\/\/\S+$/i.test(v)) return { href: v, label: '▶ Écouter' };
   return { href: 'https://open.spotify.com/search/' + encodeURIComponent(v), label: '▶ Chercher sur Spotify' };
+}
+/* Playlist du système : toutes les musiques représentatives des fiches
+   d'alters, réunies automatiquement. Aucune saisie en double : modifier
+   la musique sur une fiche met la playlist à jour toute seule. Les
+   alters présents (front/co-front/co-conscient) d'abord, dans l'ordre
+   du front, puis les autres par ordre alphabétique. Privée : jamais
+   dans l'instantané amis ni dans le profil public. */
+function playlistEntries() {
+  const front = currentFront();
+  const presence = {};
+  const frontOrder = {};
+  if (front) (front.entries || []).forEach((e, i) => {
+    presence[e.memberId] = e.presence;
+    frontOrder[e.memberId] = i;
+  });
+  return S.members
+    .filter((m) => !m.archived && String(m.music || '').trim())
+    .map((m) => ({ member: m, presence: presence[m.id] || '' }))
+    .sort((a, b) => {
+      const af = a.presence ? 0 : 1, bf = b.presence ? 0 : 1;
+      if (af !== bf) return af - bf;
+      if (a.presence && b.presence) return frontOrder[a.member.id] - frontOrder[b.member.id];
+      return a.member.name.localeCompare(b.member.name, 'fr');
+    });
+}
+function viewPlaylist() {
+  const all = playlistEntries();
+  const entries = all.filter((e) =>
+    matchesSearch([e.member.name, e.member.music].join(' ')));
+  let html = '<button class="btn btn-ghost btn-small" id="back-alters-playlist">← Alters</button>' +
+    pageTitle('🎧 Playlist du système',
+      'Toutes les musiques représentatives de tes alters, réunies au même endroit, ' +
+      'avec le nom de l’alter à côté. Chaque bouton ouvre Spotify, YouTube ou Apple Music.') +
+    '<p class="muted" aria-live="polite">' + all.length + ' musique' + (all.length > 1 ? 's' : '') +
+    ' dans la playlist' +
+    (searchText ? ' · ' + entries.length + ' affichée' + (entries.length > 1 ? 's' : '') : '') + '</p>' +
+    searchBar('Rechercher un alter ou une musique…');
+  if (!all.length) {
+    html += emptyHtml('🎧', 'La playlist est encore vide',
+      'Elle se remplit toute seule : dès qu’un alter a une musique représentative sur sa fiche, ' +
+      'elle apparaît ici, avec son nom à côté. Pour en ajouter une, va dans Alters, ouvre un alter, ' +
+      'puis Modifier, et remplis « 🎵 Musique représentative ».',
+      '<button class="btn btn-green" id="playlist-empty-alters">Voir mes alters</button>');
+  } else if (!entries.length) {
+    html += emptyHtml('🔍', 'Aucune musique trouvée', 'Essaie un autre nom d’alter ou un autre titre.');
+  } else {
+    html += '<div class="list">' + entries.map((e) => {
+      const m = e.member;
+      const music = musicAction(m.music);
+      return '<article class="card"><div class="row wrap">' +
+        '<button type="button" class="btn btn-ghost btn-small" data-playlist-member="' + esc(m.id) +
+        '" aria-label="Ouvrir la fiche de ' + esc(m.name) + '">' + avatarHtml(m, 52) +
+        '<strong style="font-size:1.1rem">' + esc(m.name) + '</strong></button>' +
+        '<div class="grow"><p style="margin:.2rem 0;font-size:1.08rem;overflow-wrap:anywhere">🎵 ' +
+        esc(String(m.music).trim()) + '</p>' +
+        (e.presence ? '<span class="chip on">' + esc(presenceLabel(e.presence)) + '</span>' : '') +
+        '</div>' +
+        (music ? '<a class="btn btn-primary" href="' + esc(music.href) +
+          '" target="_blank" rel="noopener noreferrer">' + esc(music.label) + '</a>' : '') +
+        '</div></article>';
+    }).join('') + '</div>';
+  }
+  $('#screen').innerHTML = html;
+  bindSearch(render);
+  $('#back-alters-playlist').onclick = () => go('alters');
+  const emptyBtn = $('#playlist-empty-alters');
+  if (emptyBtn) emptyBtn.onclick = () => go('alters');
+  $$('[data-playlist-member]').forEach((b) => {
+    b.onclick = () => go('alters', 'member', b.dataset.playlistMember);
+  });
 }
 function viewMember(id) {
   const m = memberById(id);
@@ -2997,6 +3072,7 @@ function viewPlus() {
     '<div class="actions"><button class="btn btn-primary" data-go="blocnotes">Infos importantes</button>' +
     '<button class="btn btn-green" data-go="people">Nos proches</button></div></section>' +
     '<div class="grid">' +
+    '<button class="btn btn-ghost" style="min-height:76px;font-size:1.02rem" id="plus-playlist">🎧 Playlist du système</button>' +
     [
       ['history', '🗓️', 'Historique et calendrier du front'],
       ['stats', '📊', 'Statistiques'],
@@ -3019,6 +3095,7 @@ function viewPlus() {
     '<button class="btn btn-ghost" id="plus-lock">Verrouiller</button></div></section>' +
     installHintHtml();
   $$('[data-go]').forEach((b) => { b.onclick = () => go('plus', b.dataset.go); });
+  $('#plus-playlist').onclick = () => go('alters', 'playlist');
   $('#plus-lock').onclick = lockNow;
   $('#plus-sync').onclick = async () => {
     if (demoMode) { toast('Mode démo local : rien à synchroniser pour l’instant.'); return; }
