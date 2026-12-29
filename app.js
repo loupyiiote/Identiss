@@ -3,7 +3,7 @@
    Aucun secret ici : seule la clé publishable publique ira dans config.js. */
 'use strict';
 
-const APP_VERSION = 'v22';
+const APP_VERSION = 'v23';
 const CFG = window.IDENTISS_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -814,8 +814,34 @@ function avatarHtml(member, size) {
 function currentFront() {
   return S.fronts.find((f) => !f.end) || null;
 }
+const PRESENCE_TYPES = [
+  { value: 'front', label: 'Front', icon: '🌸' },
+  { value: 'cofront', label: 'Co-front', icon: '🤝' },
+  { value: 'coconscient', label: 'Co-conscience', icon: '👀' }
+];
 function presenceLabel(p) {
-  return p === 'cofront' ? 'Co-front' : p === 'coconscient' ? 'Co-conscient' : 'Front';
+  const type = PRESENCE_TYPES.find((t) => t.value === p);
+  return type ? type.label : 'Front';
+}
+function groupedPresenceEntries(entries) {
+  return PRESENCE_TYPES.map((type) => ({
+    type,
+    entries: (entries || []).filter((e) =>
+      (e.presence || 'front') === type.value)
+  })).filter((group) => group.entries.length);
+}
+function frontGroupsHtml(entries, resolveMember, avatarSize) {
+  return groupedPresenceEntries(entries).map((group) =>
+    '<div class="front-group front-group-' + group.type.value + '">' +
+    '<h3>' + group.type.icon + ' ' + esc(group.type.label) +
+    ' <span class="front-group-count">(' + group.entries.length + ')</span></h3>' +
+    '<div class="front-group-members">' + group.entries.map((e) => {
+      const m = resolveMember(e.memberId);
+      return '<div class="front-member">' + avatarHtml(m, avatarSize || 64) +
+        '<div><strong>' + esc(m ? m.name : 'Alter inconnu') + '</strong>' +
+        (m && m.pronouns ? '<br><span class="chip">' + esc(m.pronouns) + '</span>' : '') +
+        '</div></div>';
+    }).join('') + '</div></div>').join('');
 }
 function emptyHtml(icon, title, text, btnHtml) {
   return '<div class="empty"><div class="big" aria-hidden="true">' + icon + '</div><h2>' +
@@ -1694,13 +1720,7 @@ function viewHome() {
       '<button class="btn btn-primary btn-big" id="home-first-alter">Créer mon premier alter</button>';
   } else if (front) {
     html += '<p class="muted" style="margin:0">En ce moment</p>' +
-      (front.entries || []).map((e) => {
-        const m = memberById(e.memberId);
-        return '<div class="row" style="justify-content:center;margin:.6rem 0">' + avatarHtml(m, 72) +
-          '<div style="text-align:left"><strong style="font-size:1.35rem">' + esc(memberName(e.memberId)) + '</strong><br>' +
-          '<span class="chip on">' + esc(presenceLabel(e.presence)) + '</span>' +
-          (m && m.pronouns ? '<span class="chip">' + esc(m.pronouns) + '</span>' : '') + '</div></div>';
-      }).join('') +
+      frontGroupsHtml(front.entries, memberById, 72) +
       '<p class="muted">Depuis ' + esc(fmtDate(front.start)) + ' · ' +
       esc(durationText(Date.now() - new Date(front.start))) + '</p>' +
       (front.comment ? '<p>« ' + esc(front.comment) + ' »</p>' : '') +
@@ -1805,14 +1825,27 @@ function viewHome() {
 }
 function openFrontPicker() {
   const front = currentFront();
-  const current = {};
-  if (front) (front.entries || []).forEach((e) => { current[e.memberId] = e.presence; });
+  const selected = {};
+  if (front) (front.entries || []).forEach((e) => {
+    if (PRESENCE_TYPES.some((t) => t.value === e.presence)) {
+      selected[e.memberId] = e.presence;
+    }
+  });
   const members = S.members.filter((m) => !m.archived)
-    .sort((a, b) => (!!current[b.id] - !!current[a.id]) ||
+    .sort((a, b) => (!!selected[b.id] - !!selected[a.id]) ||
       a.name.localeCompare(b.name, 'fr'));
+  const summaryHtml = PRESENCE_TYPES.map((type) =>
+    '<section class="front-summary-card front-summary-' + type.value + '">' +
+    '<h3>' + type.icon + ' ' + esc(type.label) +
+    ' <span data-front-summary-count="' + type.value + '">(0)</span></h3>' +
+    '<div class="front-summary-list" data-front-summary="' + type.value + '"></div>' +
+    '</section>').join('');
   openModal('Qui front ?',
-    '<p class="muted">Cherche un alter par son nom, puis choisis Front, Co-front ou Co-conscient. ' +
-    'Laisse « Absent » pour les autres.</p>' +
+    '<p class="muted">Tu peux choisir <strong>plusieurs alters</strong> en Front, ' +
+    'plusieurs en Co-front et plusieurs en Co-conscience. Cherche un alter, ' +
+    'puis touche la catégorie voulue. Retouche le même bouton pour le retirer.</p>' +
+    '<div class="front-summary" aria-label="Alters choisis par catégorie">' +
+    summaryHtml + '</div>' +
     '<div class="searchbar"><label class="sr-only" for="front-search">Rechercher un alter</label>' +
     '<input id="front-search" type="search" placeholder="🔎 Rechercher un alter…" ' +
     'autocomplete="off" autocapitalize="none"></div>' +
@@ -1820,14 +1853,17 @@ function openFrontPicker() {
     '<div class="presence-grid" id="front-list">' +
     members.map((m) =>
       '<div class="presence-row" data-front-row="' +
-      esc(norm(m.name + ' ' + (m.pronouns || ''))) + '"><div class="row">' + avatarHtml(m, 52) +
+      esc(norm(m.name + ' ' + (m.pronouns || ''))) + '">' +
+      '<div class="row">' + avatarHtml(m, 52) +
       '<div class="grow"><strong>' + esc(m.name) + '</strong>' +
-      (m.pronouns ? '<br><span class="small muted">' + esc(m.pronouns) + '</span>' : '') + '</div></div>' +
-      '<label class="sr-only" for="presence-' + esc(m.id) + '">Présence de ' + esc(m.name) + '</label>' +
-      '<select id="presence-' + esc(m.id) + '" data-presence="' + esc(m.id) + '" style="min-height:52px;border-radius:14px;border:2px solid var(--line);background:var(--card);padding:.5rem">' +
-      [['', 'Absent'], ['front', 'Front'], ['cofront', 'Co-front'], ['coconscient', 'Co-conscient']]
-        .map(([v, l]) => '<option value="' + v + '"' + (current[m.id] === v ? ' selected' : '') + '>' + l + '</option>').join('') +
-      '</select></div>').join('') + '</div>' +
+      (m.pronouns ? '<br><span class="small muted">' + esc(m.pronouns) + '</span>' : '') +
+      '</div></div>' +
+      '<div class="presence-buttons" role="group" aria-label="Présence de ' + esc(m.name) + '">' +
+      PRESENCE_TYPES.map((type) =>
+        '<button type="button" class="presence-button presence-button-' + type.value + '"' +
+        ' data-front-toggle="' + esc(m.id) + '" data-presence-value="' + type.value + '"' +
+        ' aria-pressed="false">' + type.icon + ' ' + esc(type.label) + '</button>').join('') +
+      '</div></div>').join('') + '</div>' +
     '<p class="muted" id="front-none" hidden>Aucun alter ne correspond à cette recherche.</p>' +
     '<label class="field"><span>Commentaire (facultatif)</span><input type="text" id="front-comment" value="' +
     esc(front ? front.comment || '' : '') + '" placeholder="Comment ça se passe ?"></label>' +
@@ -1835,8 +1871,34 @@ function openFrontPicker() {
     (root) => {
       const search = $('#front-search', root);
       const rows = $$('[data-front-row]', root);
-      const updateCount = () => {
-        const present = $$('[data-presence]', root).filter((s) => s.value).length;
+      const update = () => {
+        PRESENCE_TYPES.forEach((type) => {
+          const chosen = members.filter((m) => selected[m.id] === type.value);
+          const count = $('[data-front-summary-count="' + type.value + '"]', root);
+          const list = $('[data-front-summary="' + type.value + '"]', root);
+          if (count) count.textContent = '(' + chosen.length + ')';
+          if (list) {
+            list.innerHTML = chosen.length
+              ? chosen.map((m) =>
+                  '<button type="button" class="front-summary-chip" data-front-remove="' +
+                  esc(m.id) + '" aria-label="Retirer ' + esc(m.name) + ' de ' +
+                  esc(type.label) + '">' + avatarHtml(m, 34) +
+                  '<span>' + esc(m.name) + '</span><span aria-hidden="true">✕</span></button>').join('')
+              : '<span class="small muted">Personne pour l’instant</span>';
+          }
+        });
+        $$('[data-front-toggle]', root).forEach((button) => {
+          const active = selected[button.dataset.frontToggle] === button.dataset.presenceValue;
+          button.classList.toggle('is-selected', active);
+          button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        $$('[data-front-remove]', root).forEach((button) => {
+          button.onclick = () => {
+            delete selected[button.dataset.frontRemove];
+            update();
+          };
+        });
+        const present = Object.keys(selected).length;
         const visible = rows.filter((r) => !r.hidden).length;
         $('#front-count', root).textContent =
           visible + ' alter' + (visible > 1 ? 's' : '') + ' affiché' + (visible > 1 ? 's' : '') +
@@ -1846,14 +1908,22 @@ function openFrontPicker() {
       search.oninput = () => {
         const q = norm(search.value.trim());
         rows.forEach((r) => { r.hidden = !!q && !r.dataset.frontRow.includes(q); });
-        updateCount();
+        update();
       };
-      $$('[data-presence]', root).forEach((s) => { s.onchange = updateCount; });
-      updateCount();
+      $$('[data-front-toggle]', root).forEach((button) => {
+        button.onclick = () => {
+          const memberId = button.dataset.frontToggle;
+          const presence = button.dataset.presenceValue;
+          if (selected[memberId] === presence) delete selected[memberId];
+          else selected[memberId] = presence;
+          update();
+        };
+      });
+      update();
       $('#front-save', root).onclick = () => {
-        const entries = $$('[data-presence]', root)
-          .filter((s) => s.value)
-          .map((s) => ({ memberId: s.dataset.presence, presence: s.value }));
+        const entries = PRESENCE_TYPES.flatMap((type) =>
+          members.filter((m) => selected[m.id] === type.value)
+            .map((m) => ({ memberId: m.id, presence: type.value })));
         if (!entries.length) { toast('Choisis au moins un alter présent, ou termine le front depuis l’accueil.'); return; }
         const old = currentFront();
         if (old) old.end = nowISO();
@@ -1958,7 +2028,7 @@ function musicAction(value) {
 /* Playlist du système : toutes les musiques représentatives des fiches
    d'alters, réunies automatiquement. Aucune saisie en double : modifier
    la musique sur une fiche met la playlist à jour toute seule. Les
-   alters présents (front/co-front/co-conscient) d'abord, dans l'ordre
+   alters présents (front/co-front/co-conscience) d'abord, dans l'ordre
    du front, puis les autres par ordre alphabétique. Privée : jamais
    dans l'instantané amis ni dans le profil public. */
 function playlistEntries() {
@@ -2579,13 +2649,8 @@ function sharedFrontHtml(data) {
   if (!data.front || !(data.front.entries || []).length) {
     return '<p class="muted">Personne n’est noté au front pour l’instant.</p>';
   }
-  return data.front.entries.map((e) => {
-    const m = sharedAlterById(data, e.memberId);
-    return '<div class="row" style="margin:.6rem 0">' + avatarHtml(m, 64) +
-      '<div class="grow"><strong style="font-size:1.2rem">' + esc(m ? m.name : 'Alter inconnu') + '</strong><br>' +
-      '<span class="chip on">' + esc(presenceLabel(e.presence)) + '</span>' +
-      (m && m.pronouns ? '<span class="chip">' + esc(m.pronouns) + '</span>' : '') + '</div></div>';
-  }).join('') +
+  return frontGroupsHtml(data.front.entries,
+    (id) => sharedAlterById(data, id), 64) +
     '<p class="muted">Depuis ' + esc(fmtDate(data.front.start)) + '</p>' +
     (data.front.comment ? '<p>« ' + esc(data.front.comment) + ' »</p>' : '');
 }
@@ -3403,7 +3468,7 @@ function editFront(front) {
     { key: 'memberId', label: 'Alter', type: 'select', member: true, options: memberOptions(false),
       value: f.entries && f.entries[0] ? f.entries[0].memberId : '' },
     { key: 'presence', label: 'Présence', type: 'select',
-      options: [['front','Front'],['cofront','Co-front'],['coconscient','Co-conscient']].map(([v,l]) => ({ value: v, label: l })),
+      options: [['front','Front'],['cofront','Co-front'],['coconscient','Co-conscience']].map(([v,l]) => ({ value: v, label: l })),
       value: f.entries && f.entries[0] ? f.entries[0].presence : 'front' },
     { key: 'start', label: 'Début', type: 'datetime', required: true, value: f.start || nowISO() },
     { key: 'end', label: 'Fin (vide si en cours)', type: 'datetime', value: f.end || null },
