@@ -3,14 +3,14 @@
    La version doit suivre APP_VERSION dans app.js. */
 'use strict';
 
-const CACHE_VERSION = 'identiss-v23';
+const CACHE_VERSION = 'identiss-v24';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=23',
-  './config.js?v=23',
-  './import.js?v=23',
-  './app.js?v=23',
+  './styles.css?v=24',
+  './config.js?v=24',
+  './import.js?v=24',
+  './app.js?v=24',
   './manifest.webmanifest',
   './logo.png',
   './icon-192.png',
@@ -64,8 +64,8 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-/* Notifications push : nouvelles inscriptions, pour la créatrice
-   uniquement (réglage dans Plus > Paramètres, compte administratrice). */
+/* Notifications push du centre Identiss et nouvelles inscriptions
+   de la créatrice (réglage dans Plus > Paramètres, par appareil). */
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (e) { data = {}; }
@@ -86,6 +86,10 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
+        if ('navigate' in client) {
+          return client.navigate(new URL(target, self.location.href).href)
+            .then((c) => (c || client).focus());
+        }
         if ('focus' in client) return client.focus();
       }
       if (self.clients.openWindow) return self.clients.openWindow(target);
